@@ -28,6 +28,7 @@ from app.platforms.channels import recover_stale_system_proxy
 from app.profiles import migrate_identities, seed_proxy_pool
 from app.risk_admin import load_persisted_risk_settings
 from app.services import browser_runtimes as browser_runtimes_service
+from app.services.ai_video import run_worker as run_ai_video_worker
 from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
 from app.services import share_downloads as share_downloads_service
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
     log_dir = configure_logging(app_runtime.cfg)
     startup_notes: list[str] = []
     loaded_overrides: list[str] = []
+    ai_video_worker = None
 
     try:
         progress_hub.bind_loop(asyncio.get_running_loop())
@@ -184,6 +186,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.sleep(15)
 
         app_runtime._webhook_delivery_task = asyncio.create_task(webhook_delivery_loop())
+        ai_video_worker = asyncio.create_task(run_ai_video_worker())
 
         summary_parts = [
             f"backend={app_runtime.cfg.engine.browser_backend}",
@@ -200,6 +203,9 @@ async def lifespan(app: FastAPI):
         log.exception("服务生命周期异常中止")
         raise
     finally:
+        if ai_video_worker is not None:
+            ai_video_worker.cancel()
+            await asyncio.gather(ai_video_worker, return_exceptions=True)
         log.info("正在优雅停止本地服务与浏览器会话…")
         try:
             from app.agent.runtime import shutdown as shutdown_agent

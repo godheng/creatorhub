@@ -4,6 +4,10 @@ server:
   # 本地个人工作台默认免登录，仅接受本机回环地址访问。
   port: 8000
 
+# AI 视频联调配置与提示词模板替换方式见 guide/ai-video-phase1.md。
+ai_video:
+  mode: off
+
 engine:
   scan_interval_seconds: 300      # 全局扫描间隔（1–86400 秒）；弹幕可跟随此值，其他监控单独设置
   worker_pool_size: 2             # 并发下载数(跨作品)

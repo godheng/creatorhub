@@ -160,6 +160,7 @@
     <button class="navitem" data-tab="hub" onclick="switchTab('hub', true)"><svg><use href="#i-library"/></svg><span class="nav-label" id="nav-hub-label">矩阵数据与私信</span></button>
     <button class="navitem single-pf-only tk-only" data-tab="tiktok-tools" onclick="switchTab('tiktok-tools', true)"><svg><use href="#i-user"/></svg><span class="nav-label">用户互动</span></button>
     <button class="navitem single-pf-only yt-only" data-tab="youtube-tools" onclick="switchTab('youtube-tools', true)"><svg><use href="#i-play"/></svg><span class="nav-label">互动与养号</span></button>
+    <button class="navitem single-pf-only hidden" data-tab="ai-video" onclick="switchTab('ai-video', true)"><svg><use href="#i-sparkles"/></svg><span class="nav-label">AI 视频</span></button>
     <button class="navitem pub-only" data-tab="publish" onclick="switchTab('publish', true)"><svg><use href="#i-send"/></svg><span class="nav-label" id="nav-publish-label">内容发布</span><span class="nav-badge" id="tb-pub">0</span></button>
     <button class="navitem single-pf-only notsh-only tk-hide rn-hide" data-tab="autocomment" onclick="switchTab('autocomment', true)"><svg><use href="#i-automation"/></svg><span class="nav-label">自动评论</span><span class="nav-badge" id="tb-ac">0</span></button>
     <button class="navitem" data-tab="queue" onclick="switchTab('queue', true)"><svg><use href="#i-list"/></svg><span class="nav-label">任务队列</span><span class="nav-badge" id="tb-queue">0</span></button>
@@ -176,5 +177,11 @@
       <div class="page-kicker"><span class="page-platform" id="page-platform">抖音</span><span id="page-kicker">工作台</span></div>
       <h2 id="page-title" tabindex="-1">总览</h2>
       <p class="page-desc" id="page-desc">查看账号、监控、作品与评论的最新状态。</p>
+    </div>
+    <div class="av-points" id="av-points" hidden>
+      <span class="av-icon" aria-hidden="true"><svg><use href="#i-wallet"/></svg></span>
+      <div><div class="mut">AI视频积分 <span id="av-test" hidden>· 测试</span></div><strong id="av-balance">—</strong></div>
+      <button type="button" class="ghost sm" id="av-ledger-open" disabled>积分明细</button>
+      <button type="button" class="ghost" id="av-recharge">充值积分</button>
     </div>
   </div>

@@ -1,0 +1,195 @@
+"""Opt-in desktop acceptance against the built UI and the actual isolated API."""
+import asyncio
+import contextlib
+from pathlib import Path
+import re
+import socket
+from urllib.parse import urlsplit
+
+from patchright.async_api import async_playwright, expect
+import pytest
+import uvicorn
+
+from app.main import app
+from app.services import ai_video as video
+from test_ai_video import env, image_bytes
+
+
+@pytest.mark.asyncio
+async def test_ai_video_desktop(env, tmp_path):
+    _, _, template, _, _ = env
+    output = Path("artifacts/ai-video-acceptance")
+    output.mkdir(parents=True, exist_ok=True)
+    first_result = asyncio.Event()
+    release_first = asyncio.Event()
+    first_returned = asyncio.Event()
+    optimization_requests = 0
+    outbound = []
+    errors = []
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    host = f"127.0.0.1:{listener.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
+
+    async def serve(route):
+        nonlocal optimization_requests
+        request = route.request
+        url = urlsplit(request.url)
+        if url.netloc != host:
+            outbound.append(request.url)
+            return await route.abort()
+        if url.path in ("/api/progress/live", "/api/dm/stream") or request.headers.get("accept") == "text/event-stream":
+            return await route.fulfill(status=204)
+        if url.path == "/api/ai-video/optimize":
+            optimization_requests += 1
+            if optimization_requests == 1:
+                response = await route.fetch()
+                first_result.set()
+                await release_first.wait()
+                await route.fulfill(response=response)
+                first_returned.set()
+                return
+        await route.continue_()
+
+    worker = asyncio.create_task(video.run_worker())
+    server_task = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                await asyncio.sleep(0.05)
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True)
+            context = await browser.new_context(viewport={"width": 1536, "height": 1120}, accept_downloads=False)
+            await context.route("**/*", serve)
+            await context.route_web_socket("**/*", lambda socket: socket.close())
+            await context.add_init_script("""
+                if (!localStorage.getItem('dym-global')) localStorage.setItem('dym-global','1');
+                localStorage.setItem('creatorhub-appearance','{"theme":"light","density":"comfortable","motion":"reduced"}');
+            """)
+            page = await context.new_page()
+            page.set_default_timeout(12000)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            await page.goto(f"http://{host}/#ai-video", wait_until="domcontentloaded")
+            close_onboarding = page.get_by_role("button", name="关闭新手向导", exact=True)
+            await close_onboarding.click()
+            nav = page.locator('.navitem[data-tab="ai-video"]')
+            panel = page.locator('[data-panel="ai-video"]')
+
+            async def select_platform(platform):
+                tab = page.locator(f'.pswitch button[data-pf="{platform}"]')
+                if await tab.is_visible():
+                    await tab.click()
+                else:
+                    await page.locator("#pswitch-more-btn").click()
+                    await page.locator(f'#pswitch-popover button[data-pf="{platform}"]').click()
+
+            await expect(nav).to_be_hidden()
+            await expect(panel).to_be_hidden()
+            await expect(page.locator("#page-title")).to_have_text("指挥概览")
+            for platform in sorted(video.PLATFORMS):
+                await select_platform(platform)
+                await expect(nav).to_be_visible()
+                assert await nav.evaluate("el => el.nextElementSibling.dataset.tab") == "publish"
+                await nav.click()
+                await expect(panel).to_be_visible()
+                await expect(page.locator("#av-points")).to_be_visible()
+            await select_platform("all")
+            await expect(panel).to_be_hidden()
+            await page.evaluate("history.pushState({}, '', '#ai-video'); dispatchEvent(new HashChangeEvent('hashchange'))")
+            await expect(panel).to_be_hidden()
+            await page.go_back()
+            await expect(panel).to_be_hidden()
+            await page.screenshot(path=output / "03-全平台.png", full_page=True)
+
+            await select_platform("douyin")
+            await nav.click()
+            await expect(page.locator("#av-balance")).to_have_text("24 积分")
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-message")).to_have_text("请填写视频描述")
+            await page.locator("#av-description").fill("旧请求")
+            await page.locator("#av-optimize").click()
+            await asyncio.wait_for(first_result.wait(), timeout=10)
+            await page.locator("#av-description").fill("清晨咖啡馆")
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-prompt")).to_have_value(re.compile("^清晨咖啡馆"))
+            await page.locator("#av-prompt").fill("清晨咖啡馆，缓慢推镜")
+            release_first.set()
+            await asyncio.wait_for(first_returned.wait(), timeout=10)
+            await expect(page.locator("#av-prompt")).to_have_value("清晨咖啡馆，缓慢推镜")
+            yaml = template.read_bytes()
+            template.unlink()
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-message")).to_contain_text("提示词模板缺失或无效")
+            await expect(page.locator("#av-description")).to_have_value("清晨咖啡馆")
+            await expect(page.locator("#av-prompt")).to_have_value("清晨咖啡馆，缓慢推镜")
+            template.write_bytes(yaml)
+            await page.locator("#av-generate").click()
+            await expect(page.locator("#av-publish-open")).to_be_enabled(timeout=20000)
+            await expect(page.locator("#av-balance")).to_have_text("16 积分")
+            await page.wait_for_function("document.querySelector('#av-video').readyState >= 2")
+            await page.screenshot(path=output / "01-文生视频.png", full_page=True)
+            await page.locator("#av-play").click()
+            await page.wait_for_function("document.querySelector('#av-video').currentTime > 0")
+            await page.locator("#av-play").click()
+            assert not await panel.locator("a[download]").count()
+            assert not await page.locator("#av-video").get_attribute("controls")
+            before = len(outbound)
+            with_requests = []
+            page.on("request", lambda req: with_requests.append(req.url) if "/api/ai-video/" in req.url else None)
+            await page.locator("#av-recharge").click()
+            await expect(page.locator("dialog[open]")).to_have_count(0)
+            await expect(page.locator("#av-balance")).to_have_text("16 积分")
+            assert len(outbound) == before and not with_requests and page.url.endswith("#ai-video")
+
+            await page.locator("#av-mode-image").click()
+            await page.locator("#av-description").fill("")
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-message")).to_have_text("请选择一张参考图片")
+            image = tmp_path / "参考图.png"
+            image.write_bytes(image_bytes())
+            await page.locator("#av-image").set_input_files(image)
+            await expect(page.locator("#av-crop")).to_be_visible()
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-opt-state")).to_have_text("● 已优化")
+            await page.locator("#av-generate").click()
+            await expect(page.locator("#av-balance")).to_have_text("8 积分")
+            await expect(page.locator("#av-recent-rows tr").first).to_contain_text("已生成", timeout=20000)
+            await page.locator("#av-publish-open").click()
+            await expect(page.locator("#av-publish-dialog")).to_be_visible()
+            await expect(page.locator("#av-publish-submit")).to_be_enabled()
+            await page.locator("#av-account").select_option("qa")
+            await page.locator("#av-caption").fill("一杯晨间咖啡。")
+            await page.locator("#av-visibility").select_option("private")
+            await page.evaluate("window.scrollTo(0, 0)")
+            await page.screenshot(path=output / "02-图生视频和发布确认.png")
+            await page.locator("#av-publish-submit").click()
+            await expect(page.locator("#av-publish-dialog")).to_be_hidden()
+            await page.locator("#av-publish-open").click()
+            await page.locator("#av-publish-records").click()
+            await expect(page.locator("#pub-table")).to_contain_text("AI 视频 · 模拟")
+            await expect(page.locator("#pub-table")).to_contain_text("已发布", timeout=20000)
+            await page.locator("#pub-table").get_by_role("button", name="查看成片").click()
+            await expect(page.locator("#av-player")).to_be_visible()
+            await page.locator("#av-all").click()
+            await expect(page.locator("#av-record-rows tr")).to_have_count(2)
+            await page.locator("#av-ledger-open").click()
+            await expect(page.locator("#av-ledger-rows")).to_contain_text("消耗")
+            await page.locator("#av-ledger-dialog").get_by_role("button", name="关闭").click()
+            await page.locator('.navitem[data-tab="accounts"]').click()
+            await expect(page.locator("#page-title")).to_have_text("账号矩阵")
+            await page.locator('.navitem[data-tab="publish"]').click()
+            await page.get_by_role("tab", name="单号精细发布", exact=True).click()
+            await expect(page.locator("#pub-title")).to_be_visible()
+            await page.locator("#agent-launcher").click()
+            await expect(page.get_by_role("button", name="收起 AI 助手", exact=True)).to_be_visible()
+            assert not errors, errors
+            await context.close()
+            await browser.close()
+    finally:
+        release_first.set()
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+        server.should_exit = True
+        await server_task
+        listener.close()

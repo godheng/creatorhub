@@ -477,10 +477,11 @@ async function addPublish(opts = {}) {
   }); } finally { PUB_SUBMITTING = false; }
   refreshPublish();
 }
-const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消" };
-const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid" };
+const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消", queued: "排队中", submitted: "已提交", reviewing: "审核中" };
+const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid", queued: "pending", submitted: "downloading", reviewing: "downloading" };
 function pubStatusLabel(t) {
   if (!t) return "";
+  if (t.test && t.status === "uncertain") return "结果待核对";
   if (t.status === "draft") return t.schedule_needs_confirmation ? "待确认预约" : "本地草稿";
   if (t.status === "done" && t.publish_action === "draft") return "已存平台草稿";
   if (t.status === "publishing" && t.publish_action === "draft") return "存草稿中";
@@ -746,6 +747,11 @@ function renderPublishRows() {
   const rows = filter ? allRows.filter(t => t.status === filter) : allRows;
   if ($("tb-pub")) $("tb-pub").textContent = allRows.length;
   tbody.innerHTML = rows.map(t => {
+    if (t.test && t.task_id) return `<tr><td class="wrap"><b>${esc(t.title)}</b></td>
+      <td>${esc(t.account_name)}</td><td>视频 · 1</td><td>AI 视频 · 模拟</td>
+      <td class="mut">${esc(new Date(t.created_at).toLocaleString())}</td>
+      <td><span class="pill ${pubStatusPill(t)}">${pubStatusLabel(t)}</span> ${esc(t.error)}</td>
+      <td><button type="button" class="ghost sm" onclick="switchTab('ai-video',true);AiVideo.openJob(${jsArg(t.task_id)})">查看成片</button></td></tr>`;
     const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
     const pubAcc = accObj ? (accObj.alias || accObj.nickname || `账号 #${t.account_id}`) : (t.account_id ? `账号 #${t.account_id}` : "—");
     const pfBadge = GLOBAL_MODE ? `<span class="mx-mini-pf inline" style="margin-right:6px">${esc(PF_NAME[t.platform] || t.platform)}</span>` : "";
@@ -810,9 +816,13 @@ function renderPublishRows() {
 async function refreshPublish() {
   const isCurrent = beginViewRequest("publish");
   if (!$("pub-table")) return;
-  const rows = await api("/api/publish" + (GLOBAL_MODE ? "" : "?platform=" + (pfHasPublish(PLATFORM) ? PLATFORM : "xhs")));
+  const [rows, videoRows] = await Promise.all([
+    api("/api/publish" + (GLOBAL_MODE ? "" : "?platform=" + (pfHasPublish(PLATFORM) ? PLATFORM : "xhs"))),
+    !GLOBAL_MODE && PLATFORM === "douyin" ? apiFetch("/api/ai-video/publications?platform=douyin")
+      .then(response => response.ok ? response.json() : []).catch(() => []) : [],
+  ]);
   if (!isCurrent()) return;
-  PUBLISH_TASKS = rows;
+  PUBLISH_TASKS = [...videoRows, ...rows];
   renderPublishRows();
 }
 // 创作平台管理页/草稿箱必须复用账号自己的登录态，不能交给系统浏览器。

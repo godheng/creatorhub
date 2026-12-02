@@ -31,6 +31,7 @@ from . import reports
 from . import comments
 from . import danmaku
 from . import publishing
+from . import ai_video
 from . import published_notes
 from . import comment_rules
 from . import community
@@ -79,6 +80,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(comments.router)
     app.include_router(danmaku.router)
     app.include_router(publishing.router)
+    app.include_router(ai_video.router)
     app.include_router(published_notes.router)
     app.include_router(comment_rules.router)
     app.include_router(community.router)
