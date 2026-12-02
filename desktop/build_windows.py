@@ -18,6 +18,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default="0.2.0")
     parser.add_argument("--dist-dir", default="dist/windows", help="Repository-local output directory")
+    parser.add_argument("--update-channel", choices=("stable", "test"), default="stable")
     args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Windows executable builds must run on Windows.")
@@ -36,6 +37,7 @@ def main():
     (staging / "build-runtime.json").write_text(json.dumps({
         "python": platform.python_version(), "architecture": platform.machine(),
         "pyinstaller": package_version("pyinstaller"), "update_protocol": 1,
+        "update_channel": args.update_channel,
     }, sort_keys=True), encoding="utf-8")
     # Independent updater survives replacement of the main onedir bundle.
     helper_dir = staging / "updater"

@@ -26,12 +26,9 @@ jobs:
       # 确保英文 Windows 构建机也能输出中文说明，并保持子进程编码一致。
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-    outputs:
-      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v6
       - name: Resolve and validate version
-        id: version
         shell: pwsh
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -40,7 +37,6 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'push') { $version = $env:GITHUB_REF_NAME.Substring(1) }
           if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$') { throw 'Use a numeric version such as v0.1.0; preview tags are not supported' }
           "APP_VERSION=$version" >> $env:GITHUB_ENV
-          "value=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -76,53 +72,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $file = Get-Item "dist/installer/aispace-Setup-$env:APP_VERSION-windows-x64.exe"
           "$((Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower())  $($file.Name)" | Set-Content dist/installer/SHA256.txt -Encoding ascii
-      - name: Fetch verified previous release inventory
-        # Size limits use compressed bytes and expanded bytes separately.
-        run: python desktop/fetch_update_base.py --version $env:APP_VERSION
       - name: Enforce installer size budget
         run: python desktop/package_report.py dist/windows/aispace --installer "dist/installer/aispace-Setup-$env:APP_VERSION-windows-x64.exe" --output dist/installer/package-size.json --max-installer-mib 110 --max-bundle-mib 330
-      - name: Build file delta and release inventory
-        run: python desktop/build_update.py --version $env:APP_VERSION --base-manifest build/windows/update-base.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AiSpaceKit-Windows-Installer
-          path: dist/installer/*
-          if-no-files-found: error
-
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: AiSpaceKit-Windows-Installer
-          path: installer
-      - name: Publish installer and checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          APP_VERSION: ${{ needs.windows.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd installer
-          sha256sum --check SHA256.txt
-          # Published releases are immutable here: reruns never replace user downloads.
-          if gh release view "$TAG" --json isDraft > release.json; then
-            if ! jq -e '.isDraft == true' release.json > /dev/null; then
-              echo "Release already published; no assets were changed."
-              exit 0
-            fi
-          else
-            gh release create "$TAG" --verify-tag --draft --title "AiSpaceKit $TAG" --notes-file RELEASE_NOTES.md
-          fi
-          assets=("aispace-Setup-$APP_VERSION-windows-x64.exe" "aispace-Update-$APP_VERSION-windows-x64.json" SHA256.txt)
-          for delta in aispace-Delta-*-to-"$APP_VERSION"-windows-x64.zip; do
-            [ ! -f "$delta" ] || assets+=("$delta")
-          done
-          gh release upload "$TAG" "${assets[@]}" --clobber
-          gh release edit "$TAG" --notes-file RELEASE_NOTES.md --draft=false --prerelease=false
+      - name: Generate complete-package OTA feed
+        run: python desktop/build_ota_feed.py --channel stable --platform windows-x64 --version $env:APP_VERSION --package "dist/installer/aispace-Setup-$env:APP_VERSION-windows-x64.exe" --notes-file dist/installer/RELEASE_NOTES.md

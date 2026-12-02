@@ -94,7 +94,6 @@ jobs:
         with:
           name: AiSpaceKit-macOS-${{ matrix.arch }}-${{ env.SIGN_BUILD == 'true' && 'signed' || 'UNTESTED' }}
           path: |
-            dist/macos-*/*.dmg
             dist/macos-*/SHA256-*.txt
             dist/macos-*/package-size.json
             dist/macos-*/RELEASE_NOTES.md

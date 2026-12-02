@@ -16,11 +16,20 @@ import webbrowser
 
 from desktop.launcher import (InstanceLock, child_command, open_service_stdio_log,
                               resources, snapshot, utf8_child_environment, version)
-from desktop.updates import UpdateChecker, RELEASES_URL
+from desktop.updates import UpdateChecker
 from desktop.update_helper import atomic_json, clean_environment, read_request, verify_installer
 from desktop.platform_support import open_folder
 from app.processes import child_options, terminate_owned
 from app.browser.runtime_install import read_status
+
+
+def packaged_update_channel() -> str:
+    """Keep test and customer builds on distinct release manifests."""
+    try:
+        metadata = json.loads((resources() / "build-runtime.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        metadata = {}
+    return "test" if isinstance(metadata, dict) and metadata.get("update_channel") == "test" else "stable"
 
 
 class Controller:
@@ -52,7 +61,9 @@ class Controller:
         self.export_file = None
         self.exiting = False
         self.install_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
-        self.updates = UpdateChecker(version(), home / "runtime" / "updates", self.install_dir)
+        channel = packaged_update_channel()
+        update_dir = home / "runtime" / "updates"
+        self.updates = UpdateChecker(version(), update_dir, self.install_dir, channel=channel)
         self.installing_update = False
         self.install_worker = None
         self._consume_update_result()
@@ -404,15 +415,12 @@ class Controller:
             self.updates.dismiss(data.get("tag"), skip=name == "skip_update")
             return {"ok": True, "message": "已忽略此版本，仍可在偏好设置中手动更新。" if name == "skip_update" else
                     "明天再提醒，此前仍可在偏好设置中继续更新。"}
-        elif name == "open_releases":
-            if not webbrowser.open(RELEASES_URL):
-                raise ValueError("浏览器未能打开，请手动访问 GitHub 项目发布页。")
         elif name == "download_update":
             if data.get("confirmed") is not True:
                 raise ValueError("请先阅读安装提醒并确认下载。")
             url = self.updates.download_url(data.get("tag"))
             if not webbrowser.open(url):
-                raise ValueError("浏览器未能打开，请从项目发布页下载安装包。")
+                raise ValueError("浏览器未能打开，请通过商用安装包下载渠道获取新版。")
             return {"ok": True, "message": "已交给浏览器下载；下载完成后，请先停止并退出旧版再安装。"}
         elif name == "prepare_update":
             if data.get("confirmed") is not True:
@@ -421,6 +429,15 @@ class Controller:
             return {"ok": True, "message": "开始下载新版；下载期间当前任务继续运行。"}
         elif name == "cancel_update":
             self.updates.cancel_download()
+        elif name == "open_update_folder":
+            with self.updates.lock:
+                artifact = self.updates.artifact
+                if not artifact or data.get("tag") != artifact["tag"]:
+                    raise ValueError("当前没有已校验的安装包，请先下载新版。")
+                package = Path(artifact["installer"]).resolve()
+            if not package.is_relative_to(self.updates.cache_dir.resolve()) or not package.is_file():
+                raise ValueError("安装包已找不到，请重新下载。")
+            open_folder(package.parent)
         elif name == "install_update":
             if data.get("confirmed") is not True:
                 raise ValueError("请先确认停止任务并安装新版。")

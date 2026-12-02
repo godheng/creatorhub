@@ -1,0 +1,83 @@
+import json
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from desktop import controller, updates
+from desktop.build_ota_feed import build_ota_feed
+from desktop.update_helper import read_request, verify_installer
+
+
+def test_ota_full_flow(tmp_path, monkeypatch):
+    resources = tmp_path / "resources"
+    resources.mkdir()
+    (resources / "build-runtime.json").write_text('{"update_channel":"test"}', encoding="utf-8")
+    monkeypatch.setattr(controller, "resources", lambda: resources)
+    monkeypatch.setattr(controller, "version", lambda: "0.6.1.11")
+    home = tmp_path / "user-data"
+    app = controller.Controller(home)
+    assert app.updates.channel == "test"
+
+    content = b"windows installer fixture"
+    asset_name = "aispace-Setup-0.6.1.12-windows-x64.exe"
+    url = "https://updates.aispacekit.com/ota/test/packages/0.6.1.12/" + asset_name
+    source = tmp_path / asset_name
+    source.write_bytes(content)
+    feed = build_ota_feed("test", "windows-x64", "0.6.1.12", source, tmp_path / "feed")
+    tag = "v0.6.1.12"
+    fetched, downloaded = [], []
+
+    def fetch(version, channel="stable"):
+        fetched.append((version, channel))
+        return updates.release_info(json.loads(feed.read_text(encoding="utf-8")),
+                                    version, channel=channel, target="windows-x64")
+
+    def download(address, offset=0):
+        downloaded.append((address, offset))
+        response = BytesIO(content)
+        response.status = 200
+        response.headers = {"Content-Length": str(len(content))}
+        return response
+
+    monkeypatch.setattr(updates, "fetch_release", fetch)
+    monkeypatch.setattr(updates, "open_asset", download)
+
+    app.action("check_updates", {})
+    app.updates.worker.join(timeout=5)
+    assert fetched == [("0.6.1.11", "test")]
+    assert app.state()["updates"]["status"] == "available"
+    assert downloaded == []
+    with pytest.raises(ValueError, match="确认下载"):
+        app.action("prepare_update", {"tag": tag})
+    assert downloaded == []
+
+    app.action("prepare_update", {"tag": tag, "confirmed": True})
+    app.updates.worker.join(timeout=5)
+    assert downloaded == [(url, 0)]
+    assert app.state()["updates"]["status"] == "downloaded"
+    with pytest.raises(ValueError, match="确认停止任务"):
+        app.action("install_update", {"tag": tag})
+    assert app.state()["updates"]["status"] == "downloaded"
+
+    launch_folder = Mock()
+    monkeypatch.setattr(controller, "open_folder", launch_folder)
+    with pytest.raises(ValueError, match="已校验"):
+        app.action("open_update_folder", {"tag": "v0.6.1.99"})
+    app.action("open_update_folder", {"tag": tag, "path": str(tmp_path)})
+    assert launch_folder.call_args.args[0] == Path(app.updates.artifact["installer"]).parent
+    artifact = app.updates.begin_install(tag)
+    installed_dir = tmp_path / "current-app"
+    runtime = installed_dir / "_internal"
+    runtime.mkdir(parents=True)
+    (runtime / "desktop-version.txt").write_text("0.6.1.11", encoding="utf-8")
+    (installed_dir / "aispace.exe").write_bytes(b"existing app fixture")
+    request = Path(artifact["installer"]).parent / "request.json"
+    request.write_text(json.dumps({**artifact, "schema": 1, "home": str(home),
+                                   "install_dir": str(installed_dir), "parent_pid": 123}),
+                       encoding="utf-8")
+    info = read_request(request)
+    verify_installer(info)
+    assert info["kind"] == "full"
+    assert info["installer"].read_bytes() == content
