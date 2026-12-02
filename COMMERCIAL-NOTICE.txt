@@ -1,4 +1,4 @@
-线索罗盘 — 本地开发验证版
+AiSpaceKit — 本地开发验证版
 
 基于 CreatorHub：https://github.com/3441293738/creatorhub
 上游提交：b96ee378d92d4228c1503d69987e1df9678d6e32
