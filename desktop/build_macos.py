@@ -61,6 +61,7 @@ def main():
     parser.add_argument("--arch", required=True, choices=("arm64", "x86_64"))
     parser.add_argument("--identity", default=os.environ.get("MACOS_SIGNING_IDENTITY", ""))
     parser.add_argument("--notary-profile", default="")
+    parser.add_argument("--update-channel", choices=("stable", "test"), default="stable")
     args = parser.parse_args()
     version_key(args.version)
     if sys.platform != "darwin" or platform.machine().lower() != args.arch:
@@ -80,6 +81,7 @@ def main():
     (staging / "build-runtime.json").write_text(json.dumps({
         "python": platform.python_version(), "architecture": args.arch,
         "pyinstaller": package_version("pyinstaller"), "update_protocol": 1,
+        "update_channel": args.update_channel,
     }, sort_keys=True), encoding="utf-8")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
                "--name", PRODUCT_NAME, "--icon", str(icon),

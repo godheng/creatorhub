@@ -87,7 +87,7 @@ DiskSpaceUnknown=请选择本地可读写的固定磁盘目录
 DataIsolationHint=说明：此处仅存放程序运行文件。账号资料、配置与下载内容独立保存在 %1，更换安装目录或升级不会丢失数据。
 CleanOldDirOption=安装完成后自动清理原安装目录中的旧程序文件（不影响账号与用户数据）
 DriveRootConfirm=不能直接将程序散落安装在磁盘根目录。%n%n是否自动使用子目录：%n%1 ？
-ForeignDirConfirm=所选文件夹“%1”已包含其他文件。%n%n为避免程序文件混放并保障后续在线增量更新正常，建议安装到独立子目录：%n%2%n%n是否使用该子目录继续？
+ForeignDirConfirm=所选文件夹“%1”已包含其他文件。%n%n为避免程序文件混放并保障后续在线更新正常，建议安装到独立子目录：%n%2%n%n是否使用该子目录继续？
 DataDirConflict=所选安装目录与 AiSpaceKit 用户数据目录存在重叠或包含关系：%n%1%n%n为保护账号数据在升级与卸载时不被影响，请选择独立的程序安装目录（例如 D:\aispace 或点击“恢复默认位置”）。
 DirNotWritable=当前用户对所选位置没有写入权限：%n%1%n%nAiSpaceKit 按当前用户安装，请避免选择受系统保护的目录（如 C:\Program Files 或 C:\Windows），改选其他磁盘目录（如 D:\aispace）或点击“恢复默认位置”。
 AppRunningPrompt=检测到 AiSpaceKit（启动中心或后台服务）正在运行。%n%n请先在 AiSpaceKit 启动中心点击“停止并退出”（或从任务栏右下角托盘图标退出），然后点击“重试”继续。
@@ -103,7 +103,7 @@ ReadySectionRuntime=运行环境状态：
 ReadySectionShortcuts=快捷方式：
 ReadyShortcutStartMenu=开始菜单快捷方式（AiSpaceKit）
 ReadyShortcutDesktop=桌面快捷方式
-FinishedSummary=AiSpaceKit v{#AppVersion} 已安装完成。%n%n程序安装目录：%1%n用户数据目录：%2%n%n后续版本请通过商用安装包覆盖升级。点击“完成”退出安装向导。
+FinishedSummary=AiSpaceKit v{#AppVersion} 已安装完成。%n%n程序安装目录：%1%n用户数据目录：%2%n%n后续可在启动中心检查更新，也可使用商用安装包覆盖升级。点击“完成”退出安装向导。
 
 [Files]
 Source: "..\build\windows\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
