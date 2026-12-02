@@ -452,8 +452,11 @@ class Controller:
             slug = data.get("platform", "")
             if slug not in {"", "douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"}:
                 raise ValueError("请选择有效的平台。")
-            root = self.url + "/guide/" if self.url and (resources() / "desktop-guide").exists() else "https://3441293738.github.io/creatorhub/guide/"
-            webbrowser.open(root + (slug + "/" if slug else ""))
+            from app.guide import guide_directory
+            if self.url:
+                webbrowser.open(self.url + "/guide/" + (slug + "/" if slug else ""))
+            else:
+                webbrowser.open((guide_directory() / slug / "index.html").as_uri())
         elif name == "hide":
             if not self.hide_window:
                 raise ValueError("请在桌面应用中使用托盘功能。")

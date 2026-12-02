@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">CreatorHub 本地多平台内容管理工作台动态架构预览</title>
+  <title id="hero-title">AiSpaceKit 本地多平台内容管理工作台动态架构预览</title>
   <desc id="hero-desc">支持抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、Twitter、Facebook、YouTube 十一大平台的账号管理、作品与评论弹幕监控、批量采集、无水印下载与发布互动，数据100%保存在本地。</desc>
 
   <defs>
@@ -499,7 +499,7 @@
     </g>
 
     <!-- ======================================================================= -->
-    <!-- 3. RIGHT STAGE: CREATORHUB LIQUID GLASS WORKBENCH (x=392..1172, y=28..484) -->
+    <!-- 3. RIGHT STAGE: AiSpaceKit LIQUID GLASS WORKBENCH (x=392..1172, y=28..484) -->
     <!-- ======================================================================= -->
     <g filter="url(#sh-shell)">
       <rect x="392" y="28" width="780" height="456" rx="18" fill="url(#shell-grad)" stroke="rgba(255,255,255,0.12)" stroke-width="1.2"/>
@@ -519,7 +519,7 @@
         <circle cx="14" cy="14" r="2" fill="#ffffff"/>
         <path d="M18.5 18.5 L23 23" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
 
-        <text x="38" y="14" fill="#f6f8fb" font-size="13.8" font-weight="800" letter-spacing="0.2">CreatorHub</text>
+        <text x="38" y="14" fill="#f6f8fb" font-size="13.8" font-weight="800" letter-spacing="0.2">AiSpaceKit</text>
         <rect x="119" y="3" width="28" height="14" rx="4" fill="rgba(254,44,85,0.14)"/>
         <text x="133" y="13" fill="#fe2c55" font-size="8.5" font-weight="700" text-anchor="middle">LITE</text>
         <text x="38" y="27" fill="#6e778a" font-size="9.6">本地多平台内容工作台</text>

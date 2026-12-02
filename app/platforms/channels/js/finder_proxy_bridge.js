@@ -68,14 +68,14 @@
     const hasBridge = hasNativeJsBridge();
     if (wsConnected && loadState.ready) {
       if (badgeEl) {
-        badgeEl.textContent = '✓ 已连接 CreatorHub · 协议就绪';
+        badgeEl.textContent = '✓ 已连接 AiSpaceKit · 协议就绪';
         badgeEl.dataset.state = 'ready';
       }
       if (detailEl) {
         detailEl.textContent =
           '当前微信内置页面已完成原生通道桥接（' +
           (loadState.origin || 'WeixinJSBridge') +
-          '）。请保持此窗口在后台开启（可最小化），现在可回到 CreatorHub 使用搜索、主页采集、二级评论与视频解密。';
+          '）。请保持此窗口在后台开启（可最小化），现在可回到 AiSpaceKit 使用搜索、主页采集、二级评论与视频解密。';
       }
     } else if (!hasBridge) {
       if (badgeEl) {
@@ -88,7 +88,7 @@
       }
     } else {
       if (badgeEl) {
-        badgeEl.textContent = wsConnected ? '正在加载视频号协议服务…' : '正在连接本机 CreatorHub 代理…';
+        badgeEl.textContent = wsConnected ? '正在加载视频号协议服务…' : '正在连接本机 AiSpaceKit 代理…';
         badgeEl.dataset.state = 'pending';
       }
       if (detailEl && loadState.reason && loadState.reason !== 'initializing') {

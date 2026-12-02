@@ -779,25 +779,25 @@
     const url = new URL(raw || "", window.location.href);
     if (!url.pathname.startsWith("/api/")) return realFetch(input, init);
     if (url.pathname.startsWith("/api/agent/") && (init?.method || "GET").toUpperCase() !== "GET") {
-      return new Response(JSON.stringify({detail:"静态演示不连接模型、不保存密钥。请在本地运行 CreatorHub 后使用 AI 助手。"}), {status:403, headers:{"Content-Type":"application/json"}});
+      return new Response(JSON.stringify({detail:"静态演示不连接模型、不保存密钥。请在本地运行 AiSpaceKit 后使用 AI 助手。"}), {status:403, headers:{"Content-Type":"application/json"}});
     }
     await new Promise((resolve) => setTimeout(resolve, 90));
     const method = String((init && init.method) || "GET").toUpperCase();
     if (method === "GET" && url.pathname === "/api/reports/share-download-history.xlsx") {
-      return new Response("CreatorHub demo share-download history export", {
+      return new Response("AiSpaceKit demo share-download history export", {
         status: 200,
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "Content-Disposition": 'attachment; filename="creatorhub_share_download_history_demo.xlsx"',
+          "Content-Disposition": 'attachment; filename="AiSpaceKit_share_download_history_demo.xlsx"',
         },
       });
     }
     if (method === "GET" && url.pathname === "/api/diagnostics/export.zip") {
-      return new Response("CreatorHub sanitized diagnostic bundle (online preview placeholder)", {
+      return new Response("AiSpaceKit sanitized diagnostic bundle (online preview placeholder)", {
         status: 200,
         headers: {
           "Content-Type": "application/zip",
-          "Content-Disposition": 'attachment; filename="creatorhub-diagnostics-demo.zip"',
+          "Content-Disposition": 'attachment; filename="AiSpaceKit-diagnostics-demo.zip"',
         },
       });
     }
@@ -808,7 +808,7 @@
     }
     if (method === "POST" && url.pathname === "/api/diagnostics/report-text") {
       const body = JSON.parse(init.body || "{}");
-      const text = `### CreatorHub 问题排查摘要 (在线演示)\n- **版本/模式**: \`demo\` · 日志级别 \`${demoDiagLevel.toUpperCase()}\`\n` + (body.note ? `- **用户问题描述**: ${body.note}\n` : "") + "- **近期告警**: 账号 #2 触发频控冷却保护 (敏感凭据已自动脱敏)\n";
+      const text = `### AiSpaceKit 问题排查摘要 (在线演示)\n- **版本/模式**: \`demo\` · 日志级别 \`${demoDiagLevel.toUpperCase()}\`\n` + (body.note ? `- **用户问题描述**: ${body.note}\n` : "") + "- **近期告警**: 账号 #2 触发频控冷却保护 (敏感凭据已自动脱敏)\n";
       return new Response(JSON.stringify({ ok: true, text }), { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } });
     }
     if (method === "POST" && (url.pathname === "/api/diagnostics/open-dir" || url.pathname === "/api/diagnostics/clear-logs")) {

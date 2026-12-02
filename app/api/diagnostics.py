@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app import runtime as app_runtime
+from app.brand import PRODUCT_NAME
 from app.diagnostics import (
     build_clipboard_report,
     build_diagnostic_summary,
@@ -175,7 +176,7 @@ async def post_diagnostic_report_text(body: IssueNoteIn):
 async def export_diagnostic_bundle(note: str = Query("", max_length=2000)):
     archive = build_diagnostic_zip(note=note)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    filename = f"creatorhub-diagnostics-{stamp}.zip"
+    filename = f"{PRODUCT_NAME}-diagnostics-{stamp}.zip"
     return Response(
         content=archive,
         media_type="application/zip",

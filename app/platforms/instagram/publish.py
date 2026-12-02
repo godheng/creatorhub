@@ -660,7 +660,7 @@ async def publish_instagram_browser(
                 return (
                     False,
                     "",
-                    "当前 Instagram 网页端未开放「Save draft / 保存草稿」按钮，已安全中止（未公开发布）；请使用 CreatorHub「存为本地草稿」",
+                    "当前 Instagram 网页端未开放「Save draft / 保存草稿」按钮，已安全中止（未公开发布）；请使用 AiSpaceKit「存为本地草稿」",
                 )
 
             share_btn = active_page.locator(share_sel).first

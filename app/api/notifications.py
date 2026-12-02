@@ -206,6 +206,6 @@ async def test_channel(cid: int):
         if not c:
             raise HTTPException(404)
         ch_type, cfg = c.type, json.loads(c.config or "{}")
-    ok, detail = await send_one(ch_type, cfg, "CreatorHub · 测试通知",
+    ok, detail = await send_one(ch_type, cfg, "AiSpaceKit · 测试通知",
                                 "这是一条测试消息,收到说明渠道配置正常 ✓")
     return {"ok": ok, "detail": redact_detail(ch_type, cfg, detail)}

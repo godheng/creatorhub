@@ -343,7 +343,7 @@ const CreatorHubChannelsProtocol = (() => {
         const nativeState = bridge.native_connected ? "微信已接入" : "等待微信接入";
         statusText.textContent = `监听 127.0.0.1:${bridge.debug_listening_port || "-"} → CDP :${bridge.cdp_listening_port || "-"} · ${nativeState} · 已转发 ${Number(bridge.commands_forwarded || 0)} 条命令 / ${Number(bridge.results_forwarded || 0)} 条结果`;
       } else {
-        statusText.textContent = "仅在需要由 CreatorHub 托管本机 127.0.0.1 WMPF 转发桥时启动。";
+        statusText.textContent = "仅在需要由 AiSpaceKit 托管本机 127.0.0.1 WMPF 转发桥时启动。";
       }
     }
     if (startBtn) startBtn.disabled = running;
@@ -826,7 +826,7 @@ const CreatorHubChannelsProtocol = (() => {
   function downloadProxyCert() {
     const a = document.createElement("a");
     a.href = "/api/channels/protocol/proxy/ca.cer";
-    a.download = "creatorhub-channels-ca.cer";
+    a.download = "AiSpaceKit-channels-ca.cer";
     document.body.appendChild(a);
     a.click();
     a.remove();

@@ -39,11 +39,11 @@ SCENES = (
     Scene("overview-xiaohongshu.png", "overview", ".mx-overview", platform="xhs"),
     Scene("accounts-list.png", "accounts", ".mx-acc-wrap"),
     Scene("accounts-proxy.png", "accounts", "#proxy-table tbody tr", subtab="代理池"),
-    Scene("monitor-posts.png", "monitors", "#content-table input[data-id]", subtab="作品记录"),
+    Scene("monitor-posts.png", "monitors", "#content-table tr:has(input[data-id])", subtab="作品记录"),
     Scene("monitor-create.png", "monitors", "#mon-table button", action="monitor"),
-    Scene("monitor-comments.png", "comments", "#comment-table input[data-id]", subtab="评论记录"),
-    Scene("publish-workflow.png", "publish", "#pub-title", subtab="撰写内容", action="publish"),
-    Scene("share-download.png", "share-download", "#sd-history-body input[data-id]", action="download"),
+    Scene("monitor-comments.png", "comments", "#comment-table tr:has(input[data-id])", subtab="评论记录"),
+    Scene("publish-workflow.png", "publish", "#pub-title", subtab="单号精细发布", action="publish"),
+    Scene("share-download.png", "share-download", "#sd-history-body tr:has(input[data-id])", action="download"),
     Scene("autocomment-rules.png", "autocomment", "#ac-rule-table tr"),
     Scene("account-hub-dm.png", "hub", "#hub-acc", theme="dark", subtab="单账号精细管理", action="dm"),
 )
@@ -54,6 +54,8 @@ def prepare(page, scene: Scene) -> None:
     page.locator(f'.navitem[data-tab="{scene.tab}"]').click()
     if scene.subtab:
         page.get_by_role("tab", name=scene.subtab, exact=True).click()
+    if scene.filename == "monitor-posts.png":
+        page.locator("#content-view-table").click()
     page.locator(scene.ready).first.wait_for(state="visible")
     if scene.action == "monitor":
         page.locator("#wb-create").click()
@@ -129,6 +131,7 @@ def capture() -> None:
 
                             context.route("**/*", route_request)
                             context.add_init_script(
+                                "localStorage.setItem('dym-global', '0');"
                                 "localStorage.setItem('dym-pf', " + json.dumps(scene.platform) + ");"
                                 "localStorage.setItem('creatorhub-appearance', " + json.dumps(json.dumps({
                                     "theme": scene.theme, "density": "comfortable", "motion": "reduced",
@@ -141,9 +144,8 @@ def capture() -> None:
                             page.clock.set_fixed_time(CAPTURE_TIME)
                             page.goto(origin, wait_until="networkidle")
                             page.get_by_role("button", name="关闭新手向导", exact=True).click()
-                            page.locator(".wb-attention").wait_for()
-                            page.wait_for_function("document.querySelector('#stat-acc').textContent === '1'")
-                            page.wait_for_function("document.querySelector('[data-overview-state=active]').textContent === '1'")
+                            page.locator(".mx-kpi-strip").first.wait_for()
+                            page.get_by_role("heading", name="AiSpaceKit", exact=True).wait_for()
                             prepare(page, scene)
                             assert page.locator("html").get_attribute("data-theme") == scene.theme
                             assert page.locator("body").evaluate("(body, pf) => body.classList.contains('pf-' + pf)", scene.platform)

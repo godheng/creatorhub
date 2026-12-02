@@ -399,7 +399,7 @@ async def download_channels_proxy_ca():
         content=cert_path.read_bytes(),
         media_type="application/x-x509-ca-cert",
         headers={
-            "Content-Disposition": 'attachment; filename="creatorhub-channels-ca.cer"',
+            "Content-Disposition": 'attachment; filename="AiSpaceKit-channels-ca.cer"',
             "Cache-Control": "no-store",
         },
     )

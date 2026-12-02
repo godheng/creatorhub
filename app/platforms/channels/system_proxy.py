@@ -94,7 +94,7 @@ def current_process_integrity_rid() -> int | None:
 def _low_integrity_hint(port: int | None = None) -> str:
     port_text = str(port or 2023)
     return (
-        "当前 CreatorHub 后端进程处于 Windows 低完整性级别（Low IL），"
+        "当前 AiSpaceKit 后端进程处于 Windows 低完整性级别（Low IL），"
         "通常是工作区 .venv\\Scripts\\python.exe 继承了沙箱 Low Mandatory Level 标签，"
         "系统内核会拒绝写入 HKCU\\...\\Internet Settings。"
         f"解决方式：① 改用非低完整性路径的 Python 启动 uvicorn；或 ② 取消勾选「自动托管 Windows 系统代理」，"

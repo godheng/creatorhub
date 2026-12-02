@@ -1,4 +1,4 @@
-# CreatorHub AI 助手（第一版）
+# AiSpaceKit AI 助手（第一版）
 
 ## 范围
 

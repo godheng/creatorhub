@@ -961,7 +961,7 @@ async def publish_bilibili(
             return (
                 False,
                 "",
-                "哔哩哔哩图文动态页（t.bilibili.com）原生不支持草稿箱；请改用视频投稿，或先存为 CreatorHub 本地草稿",
+                "哔哩哔哩图文动态页（t.bilibili.com）原生不支持草稿箱；请改用视频投稿，或先存为 AiSpaceKit 本地草稿",
             )
         return await _publish_bilibili_dynamic_images(
             mgr,
