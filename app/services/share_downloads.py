@@ -372,7 +372,7 @@ def _share_history_dict(record: ShareDownloadRecord) -> dict:
 
 
 def _require_local_action(request: Request, action: str = "reveal") -> None:
-    """仅允许本机 CreatorHub 页面触发文件管理器操作。"""
+    """仅允许本机 AiSpaceKit 页面触发文件管理器操作。"""
     def is_loopback(host: str) -> bool:
         host = host.split("%", 1)[0].casefold()
         if host == "localhost":
@@ -394,4 +394,4 @@ def _require_local_action(request: Request, action: str = "reveal") -> None:
     local_action = request.headers.get("x-creatorhub-local-action") == action
     if not is_loopback(client_host) or not is_loopback(page_host) or \
             not same_origin or not local_action:
-        raise HTTPException(403, "仅允许从本机 CreatorHub 页面执行文件操作")
+        raise HTTPException(403, "仅允许从本机 AiSpaceKit 页面执行文件操作")

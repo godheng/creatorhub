@@ -189,13 +189,8 @@ def _serve(home: Path, session: str, install_browser: bool) -> int:
     # Opening the workbench must not wait for a browser download. BrowserManager
     # prepares Chromium only when a compatible local browser is actually needed.
     os.environ["CREATORHUB_BROWSER_AUTO_INSTALL"] = "1" if install_browser else "0"
-    from fastapi.staticfiles import StaticFiles
     from app.main import app
     import uvicorn
-
-    docs = resources() / "desktop-guide"
-    if docs.exists():
-        app.mount("/guide", StaticFiles(directory=str(docs), html=True), name="desktop-guide")
 
     @app.get("/_desktop/ready", include_in_schema=False)
     async def desktop_ready():
@@ -481,10 +476,8 @@ class Launcher:
             webbrowser.open(self.url)
 
     def open_guide(self):
-        if self.url and (resources() / "desktop-guide").exists():
-            webbrowser.open(self.url + "/guide/")
-        else:
-            webbrowser.open("https://3441293738.github.io/creatorhub/guide/")
+        from app.guide import guide_directory
+        webbrowser.open(self.url + "/guide/" if self.url else (guide_directory() / "index.html").as_uri())
 
     def hide(self):
         from tkinter import messagebox
@@ -493,7 +486,7 @@ class Launcher:
                 import pystray
                 from desktop.ui import brand_image
                 icon = brand_image()
-                self.tray = pystray.Icon("CreatorHub", icon, "线索罗盘 正在本地运行", menu=pystray.Menu(
+                self.tray = pystray.Icon("CreatorHub", icon, "AiSpaceKit 正在本地运行", menu=pystray.Menu(
                     pystray.MenuItem("打开管理器", lambda: self.events.put(("show", None)), default=True),
                     pystray.MenuItem("停止并退出", lambda: self.events.put(("exit", None)))))
                 self.tray.run_detached()
@@ -505,7 +498,7 @@ class Launcher:
         from tkinter import filedialog, messagebox
         import platform
         from app.logging_setup import read_log_tail
-        path = filedialog.asksaveasfilename(title="导出脱敏诊断摘要", defaultextension=".json", initialfile="creatorhub-diagnostics.json")
+        path = filedialog.asksaveasfilename(title="导出脱敏诊断摘要", defaultextension=".json", initialfile="AiSpaceKit-diagnostics.json")
         if path:
             logs_dir = self.home / "logs"
             data = {
@@ -591,7 +584,7 @@ def main() -> int:
                         install_browser=not args.skip_browser_install)
     except Exception as exc:
         from tkinter import messagebox
-        messagebox.showerror("线索罗盘 启动提示", str(exc))
+        messagebox.showerror("AiSpaceKit 启动提示", str(exc))
         return 1
     return 0
 

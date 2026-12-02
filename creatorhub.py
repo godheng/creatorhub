@@ -1,10 +1,10 @@
-"""CreatorHub 一键安装与启动入口。
+"""AiSpaceKit 一键安装与启动入口。
 
 这个文件只使用 Python 标准库，因此可以在项目依赖尚未安装时直接运行。
 常用命令：
 
-    python creatorhub.py
-    python creatorhub.py install
+    python aispacekit.py
+    python aispacekit.py install
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ MIN_PYTHON = (3, 10)
 
 
 def log(message: str) -> None:
-    print(f"[CreatorHub] {message}", flush=True)
+    print(f"[AiSpaceKit] {message}", flush=True)
 
 
 def venv_python() -> Path:
@@ -238,7 +238,7 @@ def start(
 
     python = venv_python()
     if not python.exists():
-        raise RuntimeError("尚未安装运行环境，请先运行：python creatorhub.py install")
+        raise RuntimeError("尚未安装运行环境，请先运行：python aispacekit.py install")
 
     config_host, config_port = read_server_defaults()
     selected_host = host or config_host
@@ -272,7 +272,7 @@ def start(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="CreatorHub 一键安装与启动",
+        description="AiSpaceKit 一键安装与启动",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(

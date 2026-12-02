@@ -142,7 +142,7 @@ function onPubActionChange() {
       help.textContent = "将自动上传素材与封面、填好文案后点击目标平台存草稿按钮，不会公开发布。";
     }
   } else {
-    help.textContent = "按计划时间自动上传素材与封面并直接发布；若只想先保存在 CreatorHub 本地稍后编辑，请点下方「存为本地草稿」。";
+    help.textContent = "按计划时间自动上传素材与封面并直接发布；若只想先保存在 AiSpaceKit 本地稍后编辑，请点下方「存为本地草稿」。";
   }
 }
 
@@ -574,7 +574,7 @@ async function editPublish(id) {
         <label class="field" for="ep-save-mode">保存后的队列状态</label>
         <select id="ep-save-mode">
           <option value="enqueue">保存并加入执行队列（排队等待执行）</option>
-          <option value="draft">保存为 CreatorHub 本地草稿（暂不自动执行）</option>
+          <option value="draft">保存为 AiSpaceKit 本地草稿（暂不自动执行）</option>
         </select>
       </div>
       <div>

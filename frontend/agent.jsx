@@ -553,7 +553,7 @@ export function AgentAssistant({ page }) {
       returnFocus={fetchModelsButton} onOpenChange={setPickerOpen} onApply={models => {
         setSettings(previous => ({ ...previous, models, model: previous.model || models[0]?.id || "" })); setDirty(true); setNotice("");
       }} />}
-    <button id="agent-launcher" type="button" ref={launcher} className="agent-launcher" aria-label={open ? "收起线索罗盘 AI 助手" : "打开线索罗盘 AI 助手"}
+    <button id="agent-launcher" type="button" ref={launcher} className="agent-launcher" aria-label={open ? "收起AiSpaceKit AI 助手" : "打开AiSpaceKit AI 助手"}
       aria-expanded={open} aria-haspopup="dialog" aria-controls="agent-dialog" onClick={() => open ? minimize() : show()}>
       <Icon name="automation" /><span>{open ? "收起助手" : running(run) ? "正在分析…" : `${brand.name} AI 助手`}</span>
       {running(run) && <span className="agent-running-dot" aria-hidden="true" />}

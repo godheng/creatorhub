@@ -85,7 +85,7 @@ jobs:
         run: python desktop/build_update.py --version $env:APP_VERSION --base-manifest build/windows/update-base.json
       - uses: actions/upload-artifact@v4
         with:
-          name: CreatorHub-Windows-Installer
+          name: AiSpaceKit-Windows-Installer
           path: dist/installer/*
           if-no-files-found: error
 
@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: CreatorHub-Windows-Installer
+          name: AiSpaceKit-Windows-Installer
           path: installer
       - name: Publish installer and checksum
         env:
@@ -118,7 +118,7 @@ jobs:
               exit 0
             fi
           else
-            gh release create "$TAG" --verify-tag --draft --title "CreatorHub $TAG" --notes-file RELEASE_NOTES.md
+            gh release create "$TAG" --verify-tag --draft --title "AiSpaceKit $TAG" --notes-file RELEASE_NOTES.md
           fi
           assets=("aispace-Setup-$APP_VERSION-windows-x64.exe" "aispace-Update-$APP_VERSION-windows-x64.json" SHA256.txt)
           for delta in aispace-Delta-*-to-"$APP_VERSION"-windows-x64.zip; do

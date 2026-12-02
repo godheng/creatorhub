@@ -681,7 +681,7 @@ async function toggleBrowserRuntime(runtimeId, enabled) {
 async function deleteBrowserRuntime(runtimeId) {
   if (!await uiConfirm({
     title: "移除内核记录",
-    message: "仅移除 CreatorHub 中的内核记录，不会删除原安装目录中的浏览器文件。",
+    message: "仅移除 AiSpaceKit 中的内核记录，不会删除原安装目录中的浏览器文件。",
     okText: "移除",
   })) return;
   try {

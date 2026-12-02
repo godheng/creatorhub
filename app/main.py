@@ -1,4 +1,4 @@
-"""CreatorHub ASGI 服务入口：负责中间件、生命周期、静态资源与子路由装配。"""
+"""AiSpaceKit ASGI 服务入口：负责中间件、生命周期、静态资源与子路由装配。"""
 from __future__ import annotations
 
 import mimetypes
@@ -10,6 +10,8 @@ from . import runtime
 from . import licensing
 from .api import license
 from .api import register_routes
+from .brand import PRODUCT_NAME
+from .guide import guide_directory
 from .local_access import LocalAccessMiddleware
 from .logging_setup import RequestLoggingMiddleware
 from .services.lifecycle import lifespan
@@ -54,13 +56,14 @@ def _ensure_standard_mime_types() -> None:
 def create_app() -> FastAPI:
     """装配本地 FastAPI 应用实例（导入阶段不启动浏览器或后台协程）。"""
     _ensure_standard_mime_types()
-    application = FastAPI(title="CreatorHub", lifespan=lifespan)
+    application = FastAPI(title=PRODUCT_NAME, lifespan=lifespan)
     application.include_router(license.router)
     application.add_exception_handler(licensing.LicenseRequired, license.commercial_license_error)
     application.middleware("http")(license.commercial_license_gate)
     application.add_middleware(LocalAccessMiddleware)
     application.add_middleware(RequestLoggingMiddleware, cfg_getter=lambda: runtime.cfg)
     register_routes(application)
+    application.mount("/guide", StaticFiles(directory=str(guide_directory()), html=True), name="desktop-guide")
     application.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
     return application
 

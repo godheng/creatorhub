@@ -18,6 +18,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from app.brand import PRODUCT_NAME
 from desktop.bundle_config import dependency_options, node_module_data
 from desktop.release import version_key
 
@@ -72,7 +73,8 @@ def main():
     output = ROOT / "dist" / f"macos-{args.arch}"
     staging.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
-    brand_image(1024).save(staging / "CreatorHub.icns")
+    icon = staging / f"{PRODUCT_NAME}.icns"
+    brand_image(1024).save(icon)
     build_guide(staging / "desktop-guide")
     (staging / "desktop-version.txt").write_text(args.version, encoding="utf-8")
     (staging / "build-runtime.json").write_text(json.dumps({
@@ -80,22 +82,24 @@ def main():
         "pyinstaller": package_version("pyinstaller"), "update_protocol": 1,
     }, sort_keys=True), encoding="utf-8")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-               "--name", "CreatorHub", "--icon", str(staging / "CreatorHub.icns"),
+               "--name", PRODUCT_NAME, "--icon", str(icon),
                "--distpath", str(output), "--workpath", str(staging / "work"), "--specpath", str(staging),
                "--paths", str(ROOT), "--target-arch", args.arch,
                "--osx-bundle-identifier", "io.github.creatorhub.desktop"]
     command += dependency_options("macos")
-    for source, destination in ((ROOT / "config.example.yaml", "."), (ROOT / "LICENSE", "."), node_module_data(ROOT),
+    for source, destination in ((ROOT / "config.example.yaml", "."), (ROOT / "LICENSE", "."),
+            (ROOT / "COMMERCIAL-NOTICE.txt", "."), node_module_data(ROOT),
             (ROOT / "desktop/web", "desktop/web"), (staging / "desktop-version.txt", "."),
             (staging / "build-runtime.json", "."), (staging / "desktop-guide", "desktop-guide")):
         command += ["--add-data", f"{source}:{destination}"]
     command += [str(ROOT / "desktop/launcher.py")]
     subprocess.run(command, cwd=ROOT, check=True)
-    bundle = output / "CreatorHub.app"
+    bundle = output / f"{PRODUCT_NAME}.app"
     plist_path = bundle / "Contents/Info.plist"
     with plist_path.open("rb") as stream:
         info = plistlib.load(stream)
-    info.update(CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
+    info.update(CFBundleName=PRODUCT_NAME, CFBundleDisplayName=PRODUCT_NAME,
+                CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
                 NSHighResolutionCapable=True, LSMinimumSystemVersion="13.0")
     with plist_path.open("wb") as stream:
         plistlib.dump(info, stream)
@@ -110,12 +114,12 @@ def main():
     # Build the disk-image source without mutating a previously published bundle.
     import tempfile
     verified = bool(args.identity and args.notary_profile)
-    prefix = "CreatorHub-Setup" if verified else "CreatorHub-UNTESTED"
+    prefix = f"{PRODUCT_NAME}-Setup" if verified else f"{PRODUCT_NAME}-UNTESTED"
     dmg = output / f"{prefix}-{args.version}-macos-{args.arch}.dmg"
     with tempfile.TemporaryDirectory(prefix="dmg-", dir=staging) as temp:
-        shutil.copytree(bundle, Path(temp) / "CreatorHub.app", symlinks=True)
+        shutil.copytree(bundle, Path(temp) / bundle.name, symlinks=True)
         (Path(temp) / "Applications").symlink_to("/Applications", target_is_directory=True)
-        subprocess.run(["hdiutil", "create", "-volname", "CreatorHub", "-srcfolder", temp,
+        subprocess.run(["hdiutil", "create", "-volname", PRODUCT_NAME, "-srcfolder", temp,
                         "-format", "UDZO", "-ov", str(dmg)], check=True)
     if args.identity:
         subprocess.run(["codesign", "--sign", args.identity, "--timestamp", str(dmg)], check=True)

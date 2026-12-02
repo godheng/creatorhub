@@ -1574,7 +1574,7 @@ async function exportMonitorReport(explicitBtn = null) {
       const disposition = response.headers.get("content-disposition") || "";
       const matched = disposition.match(/filename\*=UTF-8''([^;]+)/i);
       const filename = matched ? decodeURIComponent(matched[1]) :
-        `线索罗盘_monitor_report_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.xlsx`;
+        `AiSpaceKit_monitor_report_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.xlsx`;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -1722,7 +1722,7 @@ async function exportModuleReport(module, full = false, explicitBtn = null) {
     try {
       await _downloadExcelReport(
         path + "?" + params.toString(),
-        "线索罗盘_" + module + "_report.xlsx",
+        "AiSpaceKit_" + module + "_report.xlsx",
       );
       const count = $( _reportCountIds[module] )?.textContent?.trim();
       const scope = full ? "全量" : "筛选结果";
@@ -1822,7 +1822,7 @@ function updatePageContext(name = CURRENT_TAB) {
   if ($("page-desc")) $("page-desc").textContent = effectiveDesc;
   if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? "全平台矩阵" : pfName;
   if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 11 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
-  document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | 线索罗盘`;
+  document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | AiSpaceKit`;
   globalThis.CreatorHubWorkbench?.navigate?.();
 }
 // 是否支持「发布」面板
@@ -7418,7 +7418,7 @@ async function toggleBrowserRuntime(runtimeId, enabled) {
 async function deleteBrowserRuntime(runtimeId) {
   if (!await uiConfirm({
     title: "移除内核记录",
-    message: "仅移除 CreatorHub 中的内核记录，不会删除原安装目录中的浏览器文件。",
+    message: "仅移除 AiSpaceKit 中的内核记录，不会删除原安装目录中的浏览器文件。",
     okText: "移除",
   })) return;
   try {
@@ -9501,7 +9501,7 @@ const CreatorHubChannelsProtocol = (() => {
         const nativeState = bridge.native_connected ? "微信已接入" : "等待微信接入";
         statusText.textContent = `监听 127.0.0.1:${bridge.debug_listening_port || "-"} → CDP :${bridge.cdp_listening_port || "-"} · ${nativeState} · 已转发 ${Number(bridge.commands_forwarded || 0)} 条命令 / ${Number(bridge.results_forwarded || 0)} 条结果`;
       } else {
-        statusText.textContent = "仅在需要由 CreatorHub 托管本机 127.0.0.1 WMPF 转发桥时启动。";
+        statusText.textContent = "仅在需要由 AiSpaceKit 托管本机 127.0.0.1 WMPF 转发桥时启动。";
       }
     }
     if (startBtn) startBtn.disabled = running;
@@ -9984,7 +9984,7 @@ const CreatorHubChannelsProtocol = (() => {
   function downloadProxyCert() {
     const a = document.createElement("a");
     a.href = "/api/channels/protocol/proxy/ca.cer";
-    a.download = "creatorhub-channels-ca.cer";
+    a.download = "AiSpaceKit-channels-ca.cer";
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -10872,7 +10872,7 @@ async function exportShareHistoryReport(full = false, explicitBtn = null) {
     try {
       await _downloadExcelReport(
         "/api/reports/share-download-history.xlsx?" + _shareHistoryReportParams(full).toString(),
-        "线索罗盘_share_download_history.xlsx",
+        "AiSpaceKit_share_download_history.xlsx",
       );
       const count = $("sd-history-filter-count")?.textContent?.trim();
       toast(`链接下载历史 ${full ? "全量" : "筛选结果"} Excel 已导出${!full && count ? `（${count}）` : ""}`, "ok");
@@ -12130,7 +12130,7 @@ async function exportFilteredCollectionComments(button) {
   await withBusy(button, "导出中", async () => {
     try {
       const params = collectionCommentParams({ exportMode: true });
-      await _downloadExcelReport(`/api/collections/${COLLECTION_JOB_ID}/export.xlsx?${params.toString()}`, `线索罗盘_keyword-collection-${COLLECTION_JOB_ID}-filtered.xlsx`);
+      await _downloadExcelReport(`/api/collections/${COLLECTION_JOB_ID}/export.xlsx?${params.toString()}`, `AiSpaceKit_keyword-collection-${COLLECTION_JOB_ID}-filtered.xlsx`);
       toast("当前筛选结果已导出", "ok");
     } catch (e) { toast("导出失败：" + e.message, "err"); }
   });
@@ -12167,7 +12167,7 @@ async function deleteCollection(jobId) {
 function exportCollection(jobId) {
   const link = document.createElement("a");
   link.href = `/api/collections/${jobId}/export.xlsx`;
-  link.download = `线索罗盘_keyword-collection-${jobId}.xlsx`;
+  link.download = `AiSpaceKit_keyword-collection-${jobId}.xlsx`;
   document.body.appendChild(link); link.click(); link.remove();
 }
 
@@ -14183,7 +14183,7 @@ function onPubActionChange() {
       help.textContent = "将自动上传素材与封面、填好文案后点击目标平台存草稿按钮，不会公开发布。";
     }
   } else {
-    help.textContent = "按计划时间自动上传素材与封面并直接发布；若只想先保存在 CreatorHub 本地稍后编辑，请点下方「存为本地草稿」。";
+    help.textContent = "按计划时间自动上传素材与封面并直接发布；若只想先保存在 AiSpaceKit 本地稍后编辑，请点下方「存为本地草稿」。";
   }
 }
 
@@ -14615,7 +14615,7 @@ async function editPublish(id) {
         <label class="field" for="ep-save-mode">保存后的队列状态</label>
         <select id="ep-save-mode">
           <option value="enqueue">保存并加入执行队列（排队等待执行）</option>
-          <option value="draft">保存为 CreatorHub 本地草稿（暂不自动执行）</option>
+          <option value="draft">保存为 AiSpaceKit 本地草稿（暂不自动执行）</option>
         </select>
       </div>
       <div>

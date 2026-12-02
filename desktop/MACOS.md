@@ -24,7 +24,7 @@ python desktop/build_macos.py --version 0.2.7 --arch arm64
 # Intel 构建机使用 --arch x86_64
 ```
 
-输出到 `dist/macos-架构/`。未完成签名和公证的文件命名为 `CreatorHub-UNTESTED-...dmg`，不作为正式下载资产，也不要求用户关闭 Gatekeeper。
+输出到 `dist/macos-架构/`。未完成签名和公证的文件命名为 `AiSpaceKit-UNTESTED-...dmg`，不作为正式下载资产，也不要求用户关闭 Gatekeeper。
 
 cryptography 从 49 起不再发布 macOS x86_64 wheel。若在 Intel 上从源码编译,它会动态链接 Homebrew OpenSSL,打包后与 Python 自带的旧版 `libssl.3.dylib` 同名冲突,启动时报 `Symbol not found: _SSL_get0_group_name`。因此 `desktop/requirements-macos.txt` 对 cryptography 只允许 wheel,并把 Intel 限制在 48.x;升级前先确认 PyPI 是否恢复了 x86_64/universal2 wheel。
 
@@ -54,8 +54,8 @@ python desktop/build_macos.py --version 0.2.7 --arch arm64 --notary-profile crea
 
 正式资产命名：
 
-- `CreatorHub-Setup-版本-macos-arm64.dmg` + `SHA256-macos-arm64.txt`
-- `CreatorHub-Setup-版本-macos-x86_64.dmg` + `SHA256-macos-x86_64.txt`
+- `AiSpaceKit-Setup-版本-macos-arm64.dmg` + `SHA256-macos-arm64.txt`
+- `AiSpaceKit-Setup-版本-macos-x86_64.dmg` + `SHA256-macos-x86_64.txt`
 
 ## 发布前验收清单
 

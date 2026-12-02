@@ -1,19 +1,19 @@
-# CreatorHub
+# AiSpaceKit
 
-本地运行的多平台内容管理工作台，支持 **抖音 / 小红书 / 海外小红书 / 快手 / 视频号 / TikTok / 哔哩哔哩 / Instagram / Twitter / Facebook / YouTube**。
+基于 [CreatorHub](https://github.com/3441293738/creatorhub) 的本地多平台内容管理工作台，支持 **抖音 / 小红书 / 海外小红书 / 快手 / 视频号 / TikTok / 哔哩哔哩 / Instagram / Twitter / Facebook / YouTube**。
 
-[在线预览](https://3441293738.github.io/creatorhub/) · [平台能力](#平台能力) · [使用指南](https://3441293738.github.io/creatorhub/guide/) · [下载安装](https://github.com/3441293738/creatorhub/releases/latest) · [问题反馈](https://github.com/3441293738/creatorhub/issues) · [赞赏与交流](#赞赏与交流) · [授权说明](#授权说明)
+[上游在线预览](https://3441293738.github.io/creatorhub/) · [平台能力](#平台能力) · [使用指南](guide/index.html) · [下载安装](#快速开始) · [问题反馈](https://github.com/godheng/creatorhub/issues) · [赞赏与交流](#赞赏与交流) · [授权说明](#授权说明)
 
 <p align="center">
   <a href="https://3441293738.github.io/creatorhub/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
-      <img alt="CreatorHub 本地多平台内容管理工作台动态架构预览" src="assets/hero-banner.svg" width="100%">
+      <img alt="AiSpaceKit 本地多平台内容管理工作台动态架构预览" src="assets/hero-banner.svg" width="100%">
     </picture>
   </a>
 </p>
 
-统一管理多平台账号矩阵、汇总预览全站内容、采集与监控动态、下载素材并执行跨平台发布与互动任务。账号登录态、数据库与媒体文件保存在本地，各平台能力以[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)为准。
+统一管理多平台账号矩阵、汇总预览全站内容、采集与监控动态、下载素材并执行跨平台发布与互动任务。账号登录态、数据库与媒体文件保存在本地，各平台能力以[使用指南](guide/index.html#welcome)为准。
 
 > 在线预览使用脱敏示例数据，仅展示界面与交互；真实登录、采集、下载和发布需要在本地运行。
 
@@ -42,25 +42,25 @@
 | Facebook | SSR + 动态 GraphQL 协议直采与隔离浏览器回退、关键词动态采集、个人/公共主页/群组作品与评论监控、帖子/Reels/Watch 媒体下载、多目标发布（个人动态 / Profile+ 公共主页 `i_user` 切换 / 群组 / Story 与首评）、7 种表情赞/分享/加群/加好友与 Messenger 私信管理 |
 | YouTube | SSR `ytInitialData` + Innertube Web (`/youtubei/v1/*`) + `SAPISIDHASH` 协议直采与隔离浏览器回退、关键词筛选采集、频道视频与 Shorts 主页监控及评论监控、`yt-dlp` + FFmpeg 无损合流下载、YouTube Studio 视频/Shorts 上传（多频道切换/标签/播单/缩略图/首映/首评）、点赞/点踩/订阅/评论互动与真实观看养号 |
 
-> 视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力、操作步骤和使用限制见[使用指南](https://3441293738.github.io/creatorhub/guide/#welcome)。
+> 视频号读取他人内容和下载视频需要先在「设置 → 视频号微信通道」连接本机已登录的桌面微信；TikTok 当前支持单视频发布，暂不支持图文发布与直播。详细能力、操作步骤和使用限制见[使用指南](guide/index.html#welcome)。
 
 ## 快速开始
 
 ### Windows 安装版（推荐）
 
-1. 在 [Releases](https://github.com/3441293738/creatorhub/releases/latest) 的 Assets 中下载 `CreatorHub-Setup-版本-windows-x64.exe`。
-2. 双击运行安装向导，可保持默认位置或自由选择其他磁盘目录（如 `D:\CreatorHub`）安装，完成后通过快捷方式启动。
+1. 从 AiSpaceKit 商用分发渠道获取 `aispace-Setup-版本-windows-x64.exe`。
+2. 双击运行安装向导，可保持默认位置或自由选择其他磁盘目录（如 `D:\aispace`）安装，完成后通过快捷方式启动。
 3. 新版启动后自动准备工作台，打开面板并登录账号即可使用。
 
-适用于 Windows 10/11 x64，无需手动安装 Python；安装与首次启动请保持联网。版本更新见[更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)。
+适用于 Windows 10/11 x64，无需手动安装 Python；安装与首次启动请保持联网。版本更新见[更新与备份](guide/index.html#backup)。
 
 ### 源码运行（开发者 / macOS / Linux）
 
-准备 Python 3.10+ 和桌面环境，其他依赖与平台要求见[安装指南](https://3441293738.github.io/creatorhub/guide/#install)。
+准备 Python 3.10+ 和桌面环境，其他依赖与平台要求见[安装指南](guide/index.html#install)。
 
 ```bash
-git clone https://github.com/3441293738/creatorhub.git
-cd creatorhub
+git clone --branch release/commercial-20261127 https://github.com/godheng/creatorhub.git AiSpaceKit
+cd AiSpaceKit
 ```
 
 Windows：
@@ -80,10 +80,10 @@ chmod +x start.sh
 
 ## 使用文档
 
-详细功能、平台差异、操作步骤和配置统一维护在 **[使用指南](https://3441293738.github.io/creatorhub/guide/)**：
+详细功能、平台差异、操作步骤和配置统一维护在 **[使用指南](guide/index.html)**：
 
-- 按平台上手：[抖音](https://3441293738.github.io/creatorhub/guide/douyin/) · [小红书](https://3441293738.github.io/creatorhub/guide/xhs/) · [海外小红书](https://3441293738.github.io/creatorhub/guide/rednote/) · [快手](https://3441293738.github.io/creatorhub/guide/kuaishou/) · [视频号](https://3441293738.github.io/creatorhub/guide/shipinhao/) · [TikTok](https://3441293738.github.io/creatorhub/guide/tiktok/) · [哔哩哔哩](https://3441293738.github.io/creatorhub/guide/bilibili/) · [Instagram](https://3441293738.github.io/creatorhub/guide/instagram/) · [Twitter](https://3441293738.github.io/creatorhub/guide/twitter/) · [Facebook](https://3441293738.github.io/creatorhub/guide/facebook/) · [YouTube](https://3441293738.github.io/creatorhub/guide/youtube/)
-- 日常使用：[全平台矩阵与汇总预览](https://3441293738.github.io/creatorhub/guide/#matrix) · [功能手册](https://3441293738.github.io/creatorhub/guide/#monitor) · [配置与账号环境](https://3441293738.github.io/creatorhub/guide/#settings) · [更新与备份](https://3441293738.github.io/creatorhub/guide/#backup)
+- 按平台上手：打开本地工作台的新手向导，选择平台后点击「打开图文教程」。
+- 日常使用：[全平台矩阵与汇总预览](guide/index.html#matrix) · [功能手册](guide/index.html#monitor) · [配置与账号环境](guide/index.html#settings) · [更新与备份](guide/index.html#backup)
 - 开发参考：[配置示例](config.example.yaml) · [更新日志](CHANGELOG.md) · [文档维护](guide/README.md)
 
 ## 技术栈
@@ -115,7 +115,7 @@ chmod +x start.sh
 
 ## 赞赏与交流
 
-如果 CreatorHub 对你有帮助，欢迎自愿赞赏，支持项目持续维护与改进。
+如果上游项目 CreatorHub 对你有帮助，欢迎自愿赞赏，支持项目持续维护与改进。
 
 欢迎加入 **CreatorHub 交流群**，交流使用经验、问题反馈和功能建议。
 
