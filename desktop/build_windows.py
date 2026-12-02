@@ -55,6 +55,8 @@ def main():
     if not (ROOT / "desktop" / "web" / "index.html").exists():
         raise SystemExit("Build the desktop renderer first: npm run build:desktop")
     for source, destination in ((ROOT / "config.example.yaml", "."),
+                                (ROOT / "video-prompt-templates.example.yaml", "."),
+                                (ROOT / "guide/ai-video-phase1.md", "guide"),
                                 (ROOT / "LICENSE", "."),
                                 (ROOT / "COMMERCIAL-NOTICE.txt", "."),
                                 (ROOT / "app/brand.json", "app"),
