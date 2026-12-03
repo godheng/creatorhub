@@ -1,5 +1,10 @@
 <section id="video-admin">
   <h2>AI 视频积分</h2>
+  <p>在客户余额列表中选择「查看 / 充值」，即可打开余额明细。</p>
+  <div class="toolbar"><h3>客户余额</h3><button type="button" id="video-refresh-balances">刷新余额</button></div>
+  <p id="video-customers-status" role="status"></p>
+  <div class="table"><table><thead><tr><th>客户编号</th><th>客户备注</th><th>可用积分</th><th>冻结积分</th><th>操作</th></tr></thead>
+    <tbody id="video-customer-rows"></tbody></table></div>
   <form id="video-find">
     <label>客户编号<input id="video-customer-id" placeholder="AV-…" required></label>
     <button>查找客户</button>
@@ -34,6 +39,10 @@
 (() => {
   const root = $('#video-admin');
   $('main').prepend(root);
+  const shortcut = document.createElement('a');
+  shortcut.href = '#video-admin';
+  shortcut.textContent = 'AI 视频积分';
+  $('header span').prepend(shortcut, '　');
   const say = text => { $('#video-message').textContent = text; };
   const value = id => $(id).value.trim();
   const encode = encodeURIComponent;
@@ -55,6 +64,25 @@
       finally { button.disabled = false; }
     };
     cell.append(button);
+  }
+  async function loadCustomers() {
+    const status = $('#video-customers-status');
+    status.textContent = '正在读取客户余额…';
+    try {
+      const customers = await api('/api/video/customers');
+      const list = $('#video-customer-rows');
+      list.replaceChildren();
+      for (const customer of customers) {
+        const cell = cells(list, [customer.customer_id, customer.note || '—', customer.available, customer.frozen]);
+        action(cell, '查看 / 充值', async () => {
+          await load(customer.customer_id);
+          $('#video-detail').scrollIntoView({block: 'start'});
+        });
+      }
+      status.textContent = customers.length ? '' : '暂无客户，请先建立客户记录。';
+    } catch (error) {
+      status.textContent = error.message;
+    }
   }
   const kinds = { credit:'人工充值', reversal:'冲正', freeze:'冻结', consume:'消耗', release:'解冻', refund:'返还' };
   async function load(owner) {
@@ -109,6 +137,7 @@
     if (!reason?.trim() || !confirm(upstream ? '确认关联此原上游任务？' : '确认原任务无法取回并退回积分？')) return;
     await api(path(owner) + '/jobs/' + encode(id) + '/review', {operator, reason: reason.trim(), upstream_id: upstream});
     await load(owner);
+    await loadCustomers();
     say('已记录核对结果');
   }
   async function adjust(owner, body) {
@@ -129,6 +158,7 @@
       $('#video-points').value = '';
       $('#video-reason').value = '';
       await load(owner);
+      await loadCustomers();
       say('积分流水已入账');
     } catch (error) {
       if (error.status && error.status < 500) localStorage.removeItem(storage);
@@ -147,6 +177,7 @@
   bind('#video-create', async () => {
     const data = await api('/api/video/customers', {note: value('#video-note')});
     await load(data.customer_id);
+    await loadCustomers();
     say('客户记录已建立');
   });
   bind('#video-link', async () => {
@@ -162,5 +193,7 @@
       await adjust(current, {points, operator: value('#video-operator'), reason: value('#video-reason')});
     }
   });
+  $('#video-refresh-balances').onclick = loadCustomers;
+  loadCustomers();
 })();
 </script>

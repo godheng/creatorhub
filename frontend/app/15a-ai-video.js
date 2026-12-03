@@ -7,6 +7,7 @@ const AiVideo = (() => {
   const base = "/api/ai-video";
   const drafts = new Map();
   let platform = "", data = null, selected = "", loadSerial = 0, assetRequest = 0;
+  let workbenchError = "";
   let recordRows = [], recordCursors = [""], nextRecordCursor = "", recordSerial = 0, recordsLoading = false;
   let statusLoading = false;
   const playbackErrors = new Set();
@@ -42,7 +43,7 @@ const AiVideo = (() => {
     text("av-description-hint", isImage ? "有想要的镜头或动作，可以补充在这里。" : "用自己的话描述想要的画面。");
     text("av-optimize", draft.optimizing ? "优化中…" : isImage ? "提交素材" : "提交描述");
     text("av-opt-state", draft.optState);
-    text("av-message", draft.message || (data?.submission_pending ? "提交结果待确认，恢复联网后继续。" : data?.submission_error) || data?.reason || "");
+    text("av-message", workbenchError || draft.message || (data?.submission_pending ? "提交结果待确认，恢复联网后继续。" : data?.submission_error) || data?.reason || "");
     $("av-description").value = draft.description;
     $("av-prompt").value = draft.prompt;
     $("av-duration").value = String(draft.duration);
@@ -135,6 +136,7 @@ const AiVideo = (() => {
         recordsLoading = false;
       }
       data = snapshot;
+      workbenchError = "";
       if (!selected) selected = data.jobs[0]?.id || "";
       if (data.test) {
         const states = new Map(data.jobs.map(row => [row.id, row]));
@@ -142,8 +144,18 @@ const AiVideo = (() => {
       }
       render();
       if (recordsVisible() && data.enabled && (changedCustomer || !recordSerial)) loadRecords([""]);
+      return true;
     } catch (err) {
-      if (showError && active() && serial === loadSerial) message(err.message);
+      if (showError && active() && serial === loadSerial) {
+        workbenchError = err.message;
+        showForm();
+      }
+    }
+  }
+
+  async function refreshPage() {
+    if (await refresh({ showError: true }) && recordsVisible()) {
+      await loadRecords(recordCursors);
     }
   }
 
@@ -210,6 +222,7 @@ const AiVideo = (() => {
       platform = PLATFORM;
       data = null;
       selected = "";
+      workbenchError = "";
       recordSerial++;
       recordRows = [];
       recordCursors = [""];
@@ -600,5 +613,7 @@ const AiVideo = (() => {
     else if (data.jobs.some(isPending)) refresh();
   }, 2000);
 
-  return { navigate, openJob };
+  window.addEventListener("focus", () => { if (active()) refresh({ showError: true }); });
+
+  return { navigate, openJob, refreshPage };
 })();

@@ -4,6 +4,7 @@ import base64
 import binascii
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import logging
@@ -12,7 +13,7 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .compshare import CompShare, CreateRejected, FAILED, PENDING, ResultUnknown, https_asset
 
@@ -50,9 +51,14 @@ class JobInput(BaseModel):
     template_version: str = Field(max_length=128)
     reference: str = Field(default="", max_length=4 * 1024 * 1024)
     duration: int
-    quote_points: int = Field(gt=0)
+    quote_points: int | float = Field(gt=0, le=100000, multiple_of=0.5)
     retry_id: str = Field(default="", max_length=32)
     legacy_retry_id: str = Field(default="", pattern=r"^[a-f0-9]{32}$|^$")
+
+    @field_validator("quote_points")
+    @classmethod
+    def normalize_quote_points(cls, points: int | float) -> int | float:
+        return int(points) if points == int(points) else points
 
     @model_validator(mode="after")
     def validate_input(self):
@@ -137,13 +143,20 @@ class VideoService:
             """)
 
     def quotes(self):
-        prices = self.prices
-        if prices is None:
-            try:
-                prices = {d: int(os.environ[f"AISPACE_VIDEO_POINTS_{d}S"]) for d in DURATIONS}
-            except (KeyError, ValueError):
+        try:
+            prices = self.prices
+            if prices is None:
+                prices = {d: os.environ[f"AISPACE_VIDEO_POINTS_{d}S"] for d in DURATIONS}
+            if set(prices) != set(DURATIONS):
                 return {}
-        return prices if set(prices) == set(DURATIONS) and all(0 < p <= 100000 for p in prices.values()) else {}
+            amounts = {d: Decimal(str(prices[d])) for d in DURATIONS}
+            if any(not amount.is_finite() or not 0 < amount <= 100000 or amount % Decimal("0.5")
+                   for amount in amounts.values()):
+                return {}
+        except (KeyError, InvalidOperation):
+            return {}
+        # SQLite's numeric affinity preserves existing whole points. Half points are exact in binary.
+        return {d: int(amount) if amount == int(amount) else float(amount) for d, amount in amounts.items()}
 
     def customer(self, db, customer_id):
         row = db.execute("SELECT * FROM video_customers WHERE id=?", (customer_id,)).fetchone()

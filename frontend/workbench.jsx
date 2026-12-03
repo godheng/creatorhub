@@ -323,7 +323,7 @@ const latestReads = new Map();
 let readSerial = 0;
 const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
-  collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
+  collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], "ai-video": ["/api/ai-video/workbench", "/api/ai-video/records"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
   settings: ["/api/settings", "/api/channels/protocol"], notifications: ["/api/notifications"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };
 let menuOpen = false, sheetOpen = false;
 let lastContext = context();

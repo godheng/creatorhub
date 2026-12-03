@@ -485,6 +485,41 @@ async def test_restart_bad_media_transient_ffmpeg_and_expired_address(env, rig, 
 
 
 @pytest.mark.asyncio
+async def test_formal_half_point_quotes_settle_and_release_once(env, rig, tmp_path, monkeypatch):
+    client, *_ = env
+    rig.video.prices = None
+    for duration, points in ((5, "2.5"), (10, "5"), (15, "7.5")):
+        monkeypatch.setenv(f"AISPACE_VIDEO_POINTS_{duration}S", points)
+    assert (await snapshot(client))["quotes"] == {"5": 2.5, "10": 5, "15": 7.5}
+    assert (await create_job(client, 5, price=2.75)).status_code == 422
+    opted = (await optimize(client)).json()["id"]
+    submitted = await create_job(client, 5, opt=opted, price=2.5)
+    assert submitted.status_code == 202, submitted.text
+    delivered = submitted.json()["id"]
+    assert (await create_job(client, 5, opt=opted, price=2.5)).json()["id"] == delivered
+    snapshot_with_freeze = await snapshot(client)
+    assert (snapshot_with_freeze["available"], snapshot_with_freeze["frozen"]) == (197.5, 2.5)
+    rig.poll()
+    rig.asset = await asyncio.to_thread(make_media, tmp_path, 5)
+    await asyncio.to_thread(managed.step)
+
+    failed = await create_job(client, 15, number=2, price=7.5)
+    assert failed.status_code == 202, failed.text
+    snapshot_with_freeze = await snapshot(client)
+    assert (snapshot_with_freeze["available"], snapshot_with_freeze["frozen"]) == (190, 7.5)
+    rig.restart_cloud()
+    rig.video.prices = None
+    rig.sim.status = "failed"
+    rig.poll()
+    rig.poll()
+    finished = await snapshot(client)
+    assert (finished["available"], finished["frozen"]) == (197.5, 0)
+    ledger = await get(client, "/ledger")
+    assert [entry["points"] for entry in ledger if entry["kind"] == "consume"] == [2.5]
+    assert [entry["points"] for entry in ledger if entry["kind"] == "release"] == [7.5]
+
+
+@pytest.mark.asyncio
 async def test_failure_retry_and_owner_boundary(env, rig):
     client, _, _, state, _ = env
     rig.sim.status = "blocked"

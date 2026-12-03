@@ -27,9 +27,14 @@ class GenerationIn(BaseModel):
     platform: str
     optimization_id: str
     prompt: str = Field(min_length=1, max_length=8000)
-    quote_points: int = Field(gt=0)
+    quote_points: int | float = Field(gt=0, le=100000, multiple_of=0.5)
     retry_id: str = ""
     duration: Literal[5, 10, 15] = 5
+
+    @field_validator("quote_points")
+    @classmethod
+    def normalize_quote_points(cls, points: int | float) -> int | float:
+        return int(points) if points == int(points) else points
 
     @field_validator("prompt")
     @classmethod

@@ -22,7 +22,7 @@ ai_video:
 
 授权服务代码在 `license_service/`，基于现有授权部署源码 `8de6a9d`。公网应用仍是 `license_service.server:app`，管理应用仍是仅回环监听的 `license_service.admin_server:app`。部署目录沿用 `/opt/aispace-license`，Python 包依赖见 `license_service/requirements.txt`。数据目录由 `LICENSE_DATA` 指定，默认 `/var/lib/aispace-license`。在上线前备份现有授权 SQLite 和代码。新表随服务启动创建，原授权、签名密钥与管理密码沿用原数据。
 
-由云端运维从 `license_service/ai-video.env.example` 准备受限的 `/etc/aispace-license/ai-video.env`（root 属主、600 权限）。在 `aispace-license.service` 的 systemd drop-in 中声明 `EnvironmentFile=/etc/aispace-license/ai-video.env`。注入 `COMPSHARE_VIDEO_API_KEY` 及各档独立的正式扣分 `AISPACE_VIDEO_POINTS_5S`、`AISPACE_VIDEO_POINTS_10S`、`AISPACE_VIDEO_POINTS_15S`。三档均为运营批准的正整数，1 AiSpaceKit 积分 = ¥1。联系渠道可填 `AISPACE_VIDEO_RECHARGE_CONTACT`。Key 缺失或任一档价格无效时禁止新生成。管理服务可沿用原管理员登录和 SSH 隧道，公网反代需转发 `/v1/ai-video/` 到 8088。
+由云端运维从 `license_service/ai-video.env.example` 准备受限的 `/etc/aispace-license/ai-video.env`（root 属主、600 权限）。在 `aispace-license.service` 的 systemd drop-in 中声明 `EnvironmentFile=/etc/aispace-license/ai-video.env`。注入 `COMPSHARE_VIDEO_API_KEY` 及各档独立的正式扣分 `AISPACE_VIDEO_POINTS_5S`、`AISPACE_VIDEO_POINTS_10S`、`AISPACE_VIDEO_POINTS_15S`。正式售价为 ¥0.50／秒，1 AiSpaceKit 积分 = ¥1，5／10／15 秒分别扣 2.5／5／7.5 积分。报价支持以半积分递增。联系渠道可填 `AISPACE_VIDEO_RECHARGE_CONTACT`。Key 缺失或任一档价格无效时禁止新生成。管理服务可沿用原管理员登录和 SSH 隧道，公网反代需转发 `/v1/ai-video/` 到 8088。
 
 ## 运营操作
 

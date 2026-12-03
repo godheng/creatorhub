@@ -18,6 +18,8 @@ from test_ai_video_managed import rig, make_media
 @pytest.mark.asyncio
 async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
     client, *_ = env
+    with rig.store.connect() as db:
+        db.execute("DELETE FROM video_license_customers WHERE license_id=?", (rig.lid,))
     rig.asset = await asyncio.to_thread(make_media, tmp_path, 10, "1080x1920", "0")
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -45,7 +47,7 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             browser = await pw.chromium.launch(channel="chrome", headless=True)
             context = await browser.new_context(viewport={"width": 1536, "height": 1120},
                 accept_downloads=True, permissions=["clipboard-read", "clipboard-write"])
-            await context.add_init_script("localStorage.setItem('dym-global','1')")
+            await context.add_init_script("if (localStorage.getItem('dym-global') === null) localStorage.setItem('dym-global','1')")
             await context.route("**/*", intercept)
             await context.route_web_socket("**/*", lambda ws: ws.close())
             await context.add_init_script("""
@@ -64,6 +66,18 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await page.get_by_role("button", name="关闭新手向导", exact=True).click()
             await page.get_by_role("tab", name="抖音", exact=True).click()
             await page.locator('.navitem[data-tab="ai-video"]').click()
+            await expect(page.locator("#av-message")).to_contain_text("尚未关联 AI 视频客户")
+            await expect(page.locator("#av-balance")).to_have_text("—")
+            rig.video.link_license(rig.owner, rig.lid)
+            rig.credit(rig.owner, 35, "browser-refresh-credit")
+            await page.get_by_role("button", name="刷新当前页面", exact=True).click()
+            await expect(page.locator("#av-balance")).to_have_text("235 积分")
+            await expect(page.locator("#av-ledger-open")).to_be_enabled()
+            rig.credit(rig.owner, 5, "browser-focus-credit")
+            await page.evaluate("window.dispatchEvent(new Event('focus'))")
+            await expect(page.locator("#av-balance")).to_have_text("240 积分")
+            await page.reload()
+            await expect(page.locator("#av-balance")).to_have_text("240 积分")
             await expect(page.locator("#av-quote")).to_have_text("7 积分")
             await expect(page.locator("#av-duration")).to_have_value("5")
             await page.locator("#av-duration").select_option("15")
@@ -166,3 +180,84 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
         server.should_exit = True
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(server_task, timeout=6)
+
+
+@pytest.mark.asyncio
+async def test_video_admin_license_refresh_and_topup(env, rig, tmp_path):
+    import hashlib
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from license_service.admin import create_admin_app
+
+    password = "isolated-browser-test-password"
+    salt = b"isolated-ui-salt"
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1).hex()
+    (tmp_path / "admin-password.json").write_text(
+        json.dumps({"salt": salt.hex(), "hash": digest}), encoding="utf-8",
+    )
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(create_admin_app(rig.store, tmp_path, rig.video),
+                                          lifespan="off", log_level="warning"))
+    server_task = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        async with asyncio.timeout(12):
+            while not server.started:
+                await asyncio.sleep(.05)
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page()
+                page.on("dialog", lambda dialog: dialog.accept())
+                await page.goto(origin)
+                assert (await page.request.get(origin + "/api/video/customers")).status == 401
+                await page.get_by_label("管理员密码").fill(password)
+                await page.get_by_role("button", name="登录").click()
+                licenses = page.locator("#license-list")
+                await expect(licenses.locator("tr")).to_have_count(2)
+                customer_rows = page.locator("#video-customer-rows")
+                existing = customer_rows.get_by_role("row").filter(has_text=rig.owner)
+                await expect(existing.get_by_role("cell").nth(2)).to_have_text("200")
+                await expect(existing.get_by_role("cell").nth(3)).to_have_text("0")
+
+                expiry = datetime.fromtimestamp(rig.now, timezone(timedelta(hours=8))) + timedelta(days=1)
+                await page.locator("#note").fill("本轮新建授权")
+                await page.locator("#expires").fill(expiry.strftime("%Y-%m-%dT%H:%M"))
+                async with page.expect_response(lambda r: r.url.endswith("/api/licenses") and
+                                                r.request.method == "POST") as created:
+                    await page.get_by_role("button", name="生成授权码").click()
+                license_id = (await (await created.value).json())["license_id"]
+                await expect(licenses.get_by_role("row").first).to_contain_text("本轮新建授权")
+                await expect(licenses.get_by_role("row").first).to_contain_text(license_id)
+                await expect(page.locator("#video-ledger tr")).to_have_count(0)
+
+                await page.get_by_role("link", name="AI 视频积分", exact=True).click()
+                await expect(page.locator("#video-admin")).to_be_visible()
+                await page.get_by_label("新客户备注").fill("充值验收客户")
+                await page.get_by_role("button", name="建立客户记录").click()
+                await expect(page.locator("#video-balance")).to_contain_text("可用 0 积分")
+                customer = customer_rows.get_by_role("row").filter(has_text="充值验收客户")
+                await expect(customer.get_by_role("cell").nth(2)).to_have_text("0")
+                await page.locator("#video-license").fill(license_id)
+                await page.get_by_role("button", name="关联授权").click()
+                await expect(page.locator("#video-licenses")).to_contain_text(license_id)
+                await page.locator("#video-operator").fill("浏览器验收")
+                await page.locator("#video-points").fill("30")
+                await page.locator("#video-reason").fill("测试充值")
+                await page.get_by_role("button", name="确认充值").click()
+                await expect(page.locator("#video-balance")).to_contain_text("可用 30 积分")
+                await expect(page.locator("#video-ledger tr")).to_have_count(1)
+                await expect(customer.get_by_role("cell").nth(2)).to_have_text("30")
+                await expect(licenses.locator("tr")).to_have_count(3)
+                await page.reload()
+                await expect(customer.get_by_role("cell").nth(2)).to_have_text("30")
+                await customer.get_by_role("button", name="查看 / 充值").click()
+                await expect(page.locator("#video-balance")).to_contain_text("可用 30 积分")
+            finally:
+                await browser.close()
+    finally:
+        server.should_exit = True
+        await server_task
+        listener.close()

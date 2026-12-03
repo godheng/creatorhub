@@ -14,6 +14,21 @@ class LicenseLink(BaseModel):
 
 
 def add_video_admin(app, video, auth):
+    @app.get("/api/video/customers")
+    def customers(request: Request):
+        auth(request)
+        with video.store.connect() as db:
+            rows = db.execute("""
+                SELECT c.id AS customer_id, c.note,
+                       COALESCE(SUM(l.available_delta), 0) AS available,
+                       COALESCE(SUM(l.frozen_delta), 0) AS frozen
+                FROM video_customers c
+                LEFT JOIN video_ledger l ON l.customer_id = c.id
+                GROUP BY c.id, c.note, c.created
+                ORDER BY c.created DESC, c.id DESC
+            """)
+            return [dict(row) for row in rows]
+
     @app.post("/api/video/customers", status_code=201)
     def create(body: CustomerInput, request: Request):
         auth(request)
