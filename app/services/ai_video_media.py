@@ -84,11 +84,12 @@ def media_info(executable, path, duration, *, native=False):
     w, h, n, d = sizes.pop()
     if h != 1920 or (w not in (1080, 1088) if native else w != 1080):
         return None
+    declared_sar = n != 0
     if native and n == 0 and d == 1:
         n = 1  # Unspecified SAR defaults to square pixels for native input.
     if not n or not d or (w * n * 16 != h * d * 9 and not (native and w == 1088 and n == d)):
         return None
-    compatible = ("Video: h264" in report and
+    compatible = (declared_sar and "Video: h264" in report and
                   all(fmt in ("yuv420p", "yuvj420p") for _, fmt, *_ in frames))
     return w, h, compatible
 

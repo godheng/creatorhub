@@ -18,13 +18,13 @@ from test_ai_video_managed import rig, make_media
 @pytest.mark.asyncio
 async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
     client, *_ = env
-    rig.asset = await asyncio.to_thread(make_media, tmp_path, 10)
+    rig.asset = await asyncio.to_thread(make_media, tmp_path, 10, "1080x1920", "0")
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     host = f"127.0.0.1:{listener.getsockname()[1]}"
     server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
     server_task = asyncio.create_task(server.serve(sockets=[listener]))
-    errors, revealed = [], []
+    errors, revealed, reads = [], [], []
     from app.services import contents
     monkeypatch.setattr(contents, "_reveal_in_file_manager", revealed.append)
 
@@ -58,6 +58,7 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             """)
             page = await context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda request: reads.append(urlsplit(request.url).path))
             page.set_default_timeout(15000)
             await page.goto(f"http://{host}/#ai-video", wait_until="domcontentloaded")
             await page.get_by_role("button", name="关闭新手向导", exact=True).click()
@@ -91,6 +92,11 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await expect(page.locator("#av-local-status")).to_have_text("已保存到本机", timeout=25000)
             await expect(page.locator("#av-preview-spec")).to_contain_text("10 秒")
             await expect(page.locator("#av-publish-open")).to_be_enabled()
+            assert "/api/ai-video/status" in reads
+            assert "/api/ai-video/records" not in reads
+            await page.locator("#av-play").click()
+            await expect(page.locator("#av-play")).to_have_attribute("aria-label", "暂停")
+            await page.locator("#av-play").click()
             async with page.expect_download() as event:
                 await page.locator("#av-download").click()
             download = await event.value
@@ -137,6 +143,23 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             result = await resubmitted.value
             assert result.status == 202 and (await result.json())["id"] != failed
             assert (await snapshot(client))["customer_id"] == rig.owner
+            with rig.store.connect() as db:
+                db.executemany("""
+                    INSERT INTO video_jobs (id, customer_id, request_key, input_hash, upstream_key, platform,
+                        input, title, duration, resolution, ratio, points, status, created, updated)
+                    VALUES (?, ?, ?, '', ?, 'douyin', '{"mode":"image_to_video"}',
+                        '历史图生视频', 5, '1080P', '9:16', 7, 'failed', ?, ?)
+                """, [(f"{i:032x}", rig.owner, str(i), str(i), rig.now - 100, rig.now - 100) for i in range(1, 22)])
+            await page.get_by_role("tab", name="生成记录", exact=True).click()
+            await expect(page.locator("#av-record-rows tr")).to_have_count(20)
+            first = await page.locator("#av-record-rows [data-av-job]").evaluate_all("els => els.map(el => el.dataset.avJob)")
+            await page.locator("#av-record-next").click()
+            await expect(page.locator("#av-record-rows tr")).to_have_count(4)
+            second = await page.locator("#av-record-rows [data-av-job]").evaluate_all("els => els.map(el => el.dataset.avJob)")
+            assert len(set(first + second)) == 24
+            await page.locator("#av-record-prev").click()
+            await expect(page.locator("#av-record-rows tr")).to_have_count(20)
+            assert await page.locator("#av-record-rows [data-av-job]").evaluate_all("els => els.map(el => el.dataset.avJob)") == first
             assert not errors, errors
             await browser.close()
     finally:

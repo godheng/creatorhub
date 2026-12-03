@@ -15331,6 +15331,8 @@ const AiVideo = (() => {
   const base = "/api/ai-video";
   const drafts = new Map();
   let platform = "", data = null, selected = "", loadSerial = 0, assetRequest = 0;
+  let recordRows = [], recordCursors = [""], nextRecordCursor = "", recordSerial = 0, recordsLoading = false;
+  let statusLoading = false;
   const playbackErrors = new Set();
   let rechecking = false;
   const downloading = new Set();
@@ -15343,7 +15345,11 @@ const AiVideo = (() => {
     });
     return drafts.get(platform);
   };
-  const job = () => data?.jobs.find(row => row.id === selected);
+  const findJob = id => data?.jobs.find(row => row.id === id) || recordRows.find(row => row.id === id);
+  const job = () => findJob(selected);
+  const recordsVisible = () => $("av-record-rows").closest('[role="tabpanel"]')?.hidden === false;
+  const isPending = row => row.local_recovering || ["queued", "generating", "uncertain", "delivery", "review"].includes(row.status)
+    || ["queued", "submitted", "reviewing", "uncertain"].includes(row.publication?.status);
   const quote = () => data?.quotes?.[input().duration] ?? data?.quote_points;
   const specText = spec => spec ? [spec.ratio, spec.duration + " 秒", spec.resolution, "MP4"].filter(Boolean).join(" · ") : "";
   const text = (id, value) => { $(id).textContent = value; };
@@ -15401,7 +15407,9 @@ const AiVideo = (() => {
     showForm();
     const rows = data?.jobs || [];
     renderJobs(rows.slice(0, 3), "av-recent-rows");
-    renderJobs(rows, "av-record-rows");
+    renderJobs(recordRows, "av-record-rows");
+    $("av-record-prev").disabled = recordsLoading || recordCursors.length <= 1;
+    $("av-record-next").disabled = recordsLoading || !nextRecordCursor;
     const row = job(), publication = row?.publication;
     const status = $("av-publish-status");
     status.className = "pill " + (publication ? pubStatusPill(publication) : "pending");
@@ -15436,16 +15444,82 @@ const AiVideo = (() => {
     if (!active()) return;
     const serial = ++loadSerial, pf = platform;
     try {
-      const response = await apiFetch(base + "/workbench?platform=" + pf);
+      const query = new URLSearchParams({ platform: pf, selected });
+      const response = await apiFetch(base + "/workbench?" + query);
       if (!response.ok) throw new Error("暂时无法读取 AI 视频状态，请重试");
       const snapshot = await response.json();
       if (!active() || serial !== loadSerial || platform !== pf) return;
+      const changedCustomer = Boolean(data?.customer_id && data.customer_id !== snapshot.customer_id);
+      if (changedCustomer) {
+        selected = "";
+        recordSerial++;
+        recordRows = [];
+        recordCursors = [""];
+        nextRecordCursor = "";
+        recordsLoading = false;
+      }
       data = snapshot;
       if (!selected) selected = data.jobs[0]?.id || "";
+      if (data.test) {
+        const states = new Map(data.jobs.map(row => [row.id, row]));
+        recordRows = recordRows.map(row => states.get(row.id) || row);
+      }
       render();
+      if (recordsVisible() && data.enabled && (changedCustomer || !recordSerial)) loadRecords([""]);
     } catch (err) {
       if (showError && active() && serial === loadSerial) message(err.message);
     }
+  }
+
+  async function loadRecords(cursors) {
+    if (!active() || !data?.enabled) return;
+    const serial = ++recordSerial, pf = platform, owner = data.customer_id;
+    recordsLoading = true;
+    text("av-record-status", "正在读取记录…");
+    render();
+    try {
+      const query = new URLSearchParams({ platform: pf, before: cursors.at(-1) });
+      const page = await api(base + "/records?" + query);
+      if (!active() || platform !== pf || serial !== recordSerial || data?.customer_id !== owner) return;
+      recordRows = page.jobs;
+      recordCursors = cursors;
+      nextRecordCursor = page.next_cursor;
+      text("av-record-status", "第 " + cursors.length + " 页");
+    } catch (err) {
+      if (serial === recordSerial) text("av-record-status", err.message);
+    } finally {
+      if (serial === recordSerial) {
+        recordsLoading = false;
+        if (active()) render();
+      }
+    }
+  }
+
+  async function pollStatus() {
+    if (statusLoading) return;
+    const view = data, pf = platform;
+    const rows = [...view.jobs, ...(recordsVisible() ? recordRows : []), job()].filter(Boolean);
+    const ids = [...new Set(rows.filter(row => !row.legacy && isPending(row)).map(row => row.id))];
+    if (!view.submission_pending && !ids.length) return;
+    const query = new URLSearchParams({ platform: pf });
+    for (const id of ids) query.append("id", id);
+    statusLoading = true;
+    try {
+      const state = await api(base + "/status?" + query);
+      if (!active() || platform !== pf || data !== view) return;
+      if (state.customer_id !== view.customer_id || view.submission_pending && !state.submission_pending) {
+        await refresh();
+        return;
+      }
+      const updates = new Map(state.jobs.map(row => [row.id, row]));
+      const update = row => updates.has(row.id) ? { ...row, ...updates.get(row.id) } : row;
+      data = { ...view, available: state.available, frozen: state.frozen,
+        submission_pending: state.submission_pending, jobs: view.jobs.map(update) };
+      recordRows = recordRows.map(update);
+      render();
+    } catch (_) {
+      // The next poll can recover after a transient read failure.
+    } finally { statusLoading = false; }
   }
 
   function navigate() {
@@ -15460,10 +15534,15 @@ const AiVideo = (() => {
       platform = PLATFORM;
       data = null;
       selected = "";
+      recordSerial++;
+      recordRows = [];
+      recordCursors = [""];
+      nextRecordCursor = "";
+      recordsLoading = false;
       $("av-image").value = "";
       render();
     }
-    refresh({ showError: true });
+    refresh({ showError: true }).then(() => { if (recordsVisible()) loadRecords([""]); });
   }
 
   function changeSource(draft) {
@@ -15600,9 +15679,15 @@ const AiVideo = (() => {
     selected = id;
     window.CreatorHubWorkbench?.showSection("ai-video", "generate");
     render();
+    if (!job()) refresh({ showError: true });
   }
 
   $("av-all").onclick = () => window.CreatorHubWorkbench?.showSection("ai-video", "records");
+  document.addEventListener("ai-video-section", event => {
+    if (event.detail === "records") loadRecords([""]);
+  });
+  $("av-record-prev").onclick = () => loadRecords(recordCursors.slice(0, -1));
+  $("av-record-next").onclick = () => loadRecords([...recordCursors, nextRecordCursor]);
   for (const id of ["av-recent-rows", "av-record-rows"]) {
     $(id).onclick = event => {
       const button = event.target.closest("[data-av-job]");
@@ -15659,7 +15744,7 @@ const AiVideo = (() => {
   }
 
   async function downloadVideo(id) {
-    const row = data?.jobs.find(item => item.id === id);
+    const row = findJob(id);
     if (!row?.downloadable || downloading.has(id)) return;
     if (row.local_saved) {
       const link = document.createElement("a");
@@ -15834,9 +15919,9 @@ const AiVideo = (() => {
   };
 
   setInterval(() => {
-    if (active() && (data?.submission_pending || data?.jobs.some(row =>
-        row.local_recovering || ["queued", "generating", "uncertain", "delivery", "review"].includes(row.status)
-        || ["queued", "submitted", "reviewing", "uncertain"].includes(row.publication?.status)))) refresh();
+    if (!active() || !data?.enabled) return;
+    if (data.managed) pollStatus();
+    else if (data.jobs.some(isPending)) refresh();
   }, 2000);
 
   return { navigate, openJob };

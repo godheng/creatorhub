@@ -64,6 +64,10 @@
     <div class="card av-records" data-section="records">
       <div class="av-line"><h3>生成记录</h3></div>
       <div class="av-table"><table><thead><tr><th>视频</th><th>生成方式</th><th>状态</th><th>积分</th><th>操作</th></tr></thead><tbody id="av-record-rows"></tbody></table></div>
+      <div class="av-line"><span class="mut" id="av-record-status" role="status"></span><div>
+        <button type="button" class="ghost sm" id="av-record-prev" disabled>上一页</button>
+        <button type="button" class="ghost sm" id="av-record-next" disabled>下一页</button>
+      </div></div>
     </div>
     <dialog class="av-dialog av-drawer" id="av-publish-dialog" aria-labelledby="av-publish-heading">
       <form id="av-publish-form">

@@ -9,10 +9,11 @@ import os
 from pathlib import Path
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import HTTPException
 import httpx
+from sqlalchemy import func, update
 from sqlmodel import select
 
 from app import licensing, runtime
@@ -23,9 +24,11 @@ from app.settings import get_setting
 
 log = logging.getLogger(__name__)
 PREFIX = "/v1/ai-video"
+POLL_LIMIT = 50
 SPEC = {"width": 1080, "height": 1920, "ratio": "9:16", "resolution": "1080P", "format": "mp4",
         "duration": 5, "durations": [5, 10, 15]}
 LOCKS = defaultdict(threading.RLock)
+_prefer_local_retry = False
 PROBLEMS = {
     "download": "成片暂时无法取回，恢复后将继续查询原任务",
     "storage": "无法写入本机下载目录，恢复后将继续保存",
@@ -69,9 +72,14 @@ def cloud(path, *, method="GET", body=None, key=None, identity=None):
     return data
 
 
-def snapshot(platform="", identity=None):
+def snapshot(platform="", identity=None, *, selected=""):
     identity = identity or credentials()
-    data = cloud("/workbench" + ("?platform=" + platform if platform else ""), identity=identity)
+    data = cloud("/workbench?" + urlencode({"platform": platform, "selected": selected}), identity=identity)
+    bind_customer(identity, data)
+    return data
+
+
+def bind_customer(identity, data):
     with get_session() as session:
         binding = session.get(VideoCustomerBinding, identity["X-License-ID"])
         if binding is None:
@@ -82,7 +90,6 @@ def snapshot(platform="", identity=None):
             if not session.get(VideoCustomerBinding, license_id):
                 session.add(VideoCustomerBinding(license_id=license_id, customer_id=data["customer_id"]))
         session.commit()
-    return data
 
 
 def customer(identity=None, *, refresh=False):
@@ -199,7 +206,8 @@ def deliver(owner, job, identity, *, force=False):
             destination = target_path(owner, task_id)
             if row.path != str(destination):
                 row.path = str(destination)
-        row.next_attempt = time.time() + 20
+        # Keep an interrupted attempt discoverable even if the cloud accepts the receipt before we get it.
+        row.next_attempt = time.time()
         session.commit()
         temporary_dir = Path(runtime.cfg.db_path).resolve().parent / "ai-video-private" / "incoming"
         source = temporary_dir / (task_id + ".mp4")
@@ -241,6 +249,7 @@ def deliver(owner, job, identity, *, force=False):
         except HTTPException:
             # A validated local file and its digest remain durable if ACK times out.
             row.problem = ""
+        row.next_attempt = 0 if row.acknowledged and not row.problem else time.time() + 20
         session.commit()
 
 
@@ -257,7 +266,7 @@ def recheck(owner, job, identity):
                     return
             except (ai_video_media.DeliveryPending, OSError):
                 return
-        row.sha256, row.acknowledged, row.next_attempt = "", False, 0
+        row.sha256, row.acknowledged, row.next_attempt = "", False, time.time()
         session.commit()
         deliver(owner, job, identity, force=True)
 
@@ -270,6 +279,12 @@ def decoration(owner, job):
         updated = str(row.mtime_ns) if local else ""
         recovering = bool(row and job["status"] in {"delivery", "ready"} and
                           (not local or not row.acknowledged or row.problem))
+        if recovering and not row.next_attempt:
+            session.exec(update(VideoLocalDelivery).where(
+                VideoLocalDelivery.id == row.id, VideoLocalDelivery.owner == owner,
+                VideoLocalDelivery.next_attempt == 0, VideoLocalDelivery.mtime_ns == row.mtime_ns,
+            ).values(next_attempt=time.time()))
+            session.commit()
     task_id = job["id"]
     return {**job, "preview_url": f"/api/ai-video/jobs/{task_id}/preview" if local else "",
             "local_saved": local, "local_recovering": recovering, "updated_at": job["updated_at"] + updated,
@@ -277,26 +292,57 @@ def decoration(owner, job):
             "error": job["error"] or error or ("成片已生成，等待下载到本机" if not local and job["status"] == "ready" else "")}
 
 
-def workbench(platform):
-    identity = credentials()
-    snap = snapshot(platform, identity)
+def submission_status(owner, platform, *, include_error=False):
+    query = select(VideoSubmissionOutbox.error).where(
+        VideoSubmissionOutbox.owner == owner,
+    )
+    matches_platform = func.json_extract(VideoSubmissionOutbox.payload, "$.platform") == platform
     with get_session() as session:
-        rows = session.exec(select(VideoSubmissionOutbox).where(
-            VideoSubmissionOutbox.owner == snap["customer_id"],
-        ).order_by(VideoSubmissionOutbox.created.desc())).all()
-        submitted = [r for r in rows if json.loads(r.payload)["platform"] == platform]
-        pending = any(not r.receipt_id and not r.error for r in submitted)
-        submission_error = submitted[0].error if submitted else ""
+        pending = session.exec(query.where(VideoSubmissionOutbox.receipt_id == "",
+                                         VideoSubmissionOutbox.error == "", matches_platform).limit(1)).first() is not None
+        error = (session.exec(query.where(matches_platform).order_by(VideoSubmissionOutbox.created.desc())
+                              .limit(1)).first() if include_error else "")
+    return {"submission_pending": pending, "submission_error": error or ""}
+
+
+def workbench(platform, selected=""):
+    identity = credentials()
+    snap = snapshot(platform, identity, selected=selected)
     snap.pop("license_ids", None)
     return {**snap, "enabled": True, "test": False, "managed": True, "spec": SPEC,
             "reason": "" if snap["generation_available"] else "视频生成服务尚未开通",
-            "publish_available": True, "submission_pending": pending, "submission_error": submission_error,
+            "publish_available": True, **submission_status(snap["customer_id"], platform, include_error=True),
             "jobs": [decoration(snap["customer_id"], job) for job in snap["jobs"]]}
 
 
-def step():
+def records(platform, before, limit):
+    data = cloud("/records?" + urlencode({"platform": platform, "before": before, "limit": limit}))
+    owner = data["customer_id"]
+    return owner, [decoration(owner, job) for job in data["jobs"]]
+
+
+def status(platform, ids):
+    data = cloud("/status?" + urlencode({"platform": platform, "id": ids}, doseq=True))
+    owner = data["customer_id"]
+    return {**data, **submission_status(owner, platform),
+            "jobs": [decoration(owner, job) for job in data["jobs"]]}
+
+
+def job_detail(task_id, identity):
+    try:
+        return cloud(f"/jobs/{task_id}", identity=identity)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    return {"customer_id": customer(identity), "job": None}
+
+
+def step(before=""):
+    global _prefer_local_retry
+
     identity = credentials()
-    snap = snapshot(identity=identity)
+    snap = cloud("/pending?" + urlencode({"before": before}) if before else "/pending", identity=identity)
+    bind_customer(identity, snap)
     owner = snap["customer_id"]
     with get_session() as session:
         pending = [(r.key, json.loads(r.payload)) for r in session.exec(select(VideoSubmissionOutbox).where(
@@ -308,14 +354,40 @@ def step():
             post_outbox(key, owner, payload, identity)
         except HTTPException:
             pass
-    for job in snap["jobs"]:
+    new_job = None
+    if snap["jobs"]:
         with get_session() as session:
-            row = owned_delivery(session, owner, job["id"])
-            due = (job["status"] == "delivery" or row and job["status"] == "ready"
-                   and (not path_is_current(row) or not row.acknowledged or row.problem))
-            if row and row.next_attempt > time.time():
-                due = False
-        if due:
-            deliver(owner, job, identity)
-            # Give unrelated tasks a chance in the next iteration.
-            break
+            scheduled = set(session.exec(select(VideoLocalDelivery.id).where(
+                VideoLocalDelivery.owner == owner, VideoLocalDelivery.next_attempt > 0,
+                VideoLocalDelivery.id.in_([job["id"] for job in snap["jobs"]]),
+            )).all())
+        new_job = next((job for job in snap["jobs"] if job["id"] not in scheduled), None)
+
+    # Alternate when both queues can run. Local retries include receipts already accepted by the cloud.
+    retry_ids = []
+    if _prefer_local_retry or new_job is None:
+        with get_session() as session:
+            retry_ids = session.exec(select(VideoLocalDelivery.id).where(
+                VideoLocalDelivery.owner == owner, VideoLocalDelivery.next_attempt > 0,
+                VideoLocalDelivery.next_attempt <= time.time(),
+            ).order_by(VideoLocalDelivery.next_attempt, VideoLocalDelivery.id).limit(POLL_LIMIT)).all()
+    if retry_ids:
+        _prefer_local_retry = False
+        retry = cloud("/pending?" + urlencode({"id": retry_ids}, doseq=True), identity=identity)
+        if retry["customer_id"] != owner:
+            return ""
+        jobs = {job["id"]: job for job in retry["jobs"]}
+        for task_id in retry_ids:
+            if task_id in jobs:
+                deliver(owner, jobs[task_id], identity)
+                return before if new_job is not None else snap["next_cursor"]
+            with LOCKS[task_id], get_session() as session:
+                row = owned_delivery(session, owner, task_id)
+                if row and row.next_attempt <= time.time():
+                    row.next_attempt = 0
+                    session.commit()
+    if new_job is not None:
+        _prefer_local_retry = True
+        deliver(owner, new_job, identity)
+        return before
+    return snap["next_cursor"]

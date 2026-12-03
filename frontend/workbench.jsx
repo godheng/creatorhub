@@ -209,6 +209,9 @@ function SectionTabs({ group, platform, globalMode }) {
   }, [platform, globalMode]);
   useLayoutEffect(() => selectionMarker(list.current, '[data-state="active"]', "line"), []);
   useLayoutEffect(() => {
+    if (group.key === "ai-video" && previous.current !== value) {
+      document.dispatchEvent(new CustomEvent("ai-video-section", { detail: value }));
+    }
     if (previous.current !== value) {
       const direction = group.items.findIndex(item => item.value === value) > group.items.findIndex(item => item.value === previous.current) ? 1 : -1;
       reveal(root.current?.querySelector('.wb-tabpanel:not([hidden]) > div'), "x", direction);

@@ -23,6 +23,7 @@ from license_service.video import VideoService
 from test_ai_video import env, get, headers, optimize, snapshot
 
 PRICES = {5: 7, 10: 12, 15: 16}
+DIRECT_DOWNLOAD = media.download
 
 
 class Simulator:
@@ -165,6 +166,220 @@ async def create_job(client, duration, *, number=1, image=False, price=None, opt
         "quote_points": PRICES[duration] if price is None else price,
         "prompt": "  edited exact prompt\n", "retry_id": retry_id,
     })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sar,actual_duration,expected", [
+    ("0", 5, "ready"), ("2", 5, "delivery"), ("1", 4, "delivery"),
+])
+async def test_native_sar_delivery(env, rig, tmp_path, monkeypatch, sar, actual_duration, expected):
+    client, *_ = env
+    task = (await create_job(client, 5)).json()["id"]
+    rig.poll()
+    rig.asset = make_media(tmp_path, actual_duration, size="1080x1920", sar=sar)
+    ffmpeg = media.find_ffmpeg()
+    report = media.ffmpeg_run(ffmpeg, ["-i", str(rig.asset), "-vf", "showinfo",
+                                     "-frames:v", "1", "-f", "null", "-"], 15)
+    assert f"sar:{sar}/1".encode() in report.stderr
+    downloads = []
+
+    def asset_response(request):
+        assert str(request.url) == rig.sim.address and "Authorization" not in request.headers
+        downloads.append(request.url)
+        return httpx.Response(200, content=rig.asset.read_bytes())
+
+    direct = httpx.Client(transport=httpx.MockTransport(asset_response), follow_redirects=False)
+    monkeypatch.setattr(media.httpx, "Client", lambda **_: direct)
+    monkeypatch.setattr(media, "download", DIRECT_DOWNLOAD)
+    managed.step()
+    [row] = (await snapshot(client))["jobs"]
+    assert row["status"] == expected
+    if expected == "ready":
+        assert row["local_saved"] and row["billing"] == "consume"
+        saved = managed.local_path(task)
+        assert media.media_info(ffmpeg, saved, 5) == (1080, 1920, True)
+        assert (await client.get(row["preview_url"])).content == saved.read_bytes()
+        managed.step()
+        ledger = await get(client, "/ledger")
+        assert len(downloads) == 1
+        assert [entry["kind"] for entry in ledger].count("consume") == 1
+    else:
+        assert row["delivery_problem"] == "invalid_media" and not row["local_saved"]
+        assert all(entry["kind"] != "consume" for entry in await get(client, "/ledger"))
+
+
+@pytest.mark.asyncio
+async def test_due_receipts_share_delivery_rounds_with_continuous_new_results(env, rig, tmp_path, monkeypatch):
+    client, *_ = env
+    rig.asset = make_media(tmp_path, 5, size="1080x1920")
+    old_ids = []
+    block_receipts = True
+
+    def bridge(path, **kwargs):
+        if block_receipts and path.endswith("/delivered"):
+            raise HTTPException(503, "Simulated receipt failure before settlement")
+        return rig.bridge(path, **kwargs)
+
+    monkeypatch.setattr(managed, "cloud", bridge)
+    cursor = ""
+    for number in range(1, 3):
+        task_id = (await create_job(client, 5, number=number)).json()["id"]
+        old_ids.append(task_id)
+        rig.poll(2)
+        cursor = managed.step(cursor)
+        assert managed.local_path(task_id).is_file()
+    assert (await snapshot(client))["frozen"] == 2 * PRICES[5]
+
+    rig.now += 20
+    block_receipts = False
+    new_ids, settled_by_round = [], []
+    for number in range(3, 7):
+        new_ids.append((await create_job(client, 5, number=number)).json()["id"])
+        rig.poll(2)
+        cursor = managed.step(cursor)
+        settled_by_round.append({entry["task_id"] for entry in await get(client, "/ledger")
+                                 if entry["kind"] == "consume"})
+
+    assert old_ids[0] in settled_by_round[1]
+    assert settled_by_round[1].intersection(new_ids)
+    assert set(old_ids) <= settled_by_round[3]
+    assert len(settled_by_round[3].intersection(new_ids)) >= 2
+
+    for _ in range(2):
+        cursor = managed.step(cursor)
+    all_ids = sorted(old_ids + new_ids)
+    assert sorted(target.stem for _, target in rig.local_downloads) == all_ids
+    assert sorted(entry["task_id"] for entry in await get(client, "/ledger")
+                  if entry["kind"] == "consume") == all_ids
+    assert (await snapshot(client))["frozen"] == 0
+
+
+@pytest.mark.asyncio
+async def test_slow_delivery_backoff_and_receipt_survive_restart(env, rig, tmp_path, monkeypatch):
+    client, _, _, _, desktop_db = env
+    older = (await create_job(client, 5)).json()["id"]
+    rig.now += 1
+    newer = (await create_job(client, 5, number=2)).json()["id"]
+    rig.poll(4)
+    rig.asset = make_media(tmp_path, 5, size="1080x1920")
+    attempts = []
+    lose_receipt = True
+
+    def download(url, target):
+        attempts.append(target.stem)
+        if target.stem == newer and attempts.count(newer) == 1:
+            rig.now += 25
+            raise httpx.ReadTimeout("Slow simulated download")
+        rig.download(url, target)
+
+    def bridge(path, **kwargs):
+        nonlocal lose_receipt
+        result = rig.bridge(path, **kwargs)
+        if path == f"/jobs/{older}/delivered" and lose_receipt:
+            lose_receipt = False
+            raise HTTPException(503, "Receipt response lost after settlement")
+        return result
+
+    monkeypatch.setattr(media, "download", download)
+    monkeypatch.setattr(managed, "cloud", bridge)
+    managed.step()
+    failed_at = rig.now
+    assert attempts == [newer]
+    rig.restart_cloud()
+    init_db(desktop_db)
+    managed.step()
+    assert attempts == [newer, older]
+    assert managed.local_path(older).is_file()
+    rig.restart_cloud()
+    init_db(desktop_db)
+    rig.now = failed_at + 19
+    managed.step()
+    assert attempts == [newer, older]
+    from app.ai_video_models import VideoLocalDelivery
+    from app.db import get_session
+    rig.now = failed_at + 20
+    for _ in range(3):
+        managed.step()
+    with get_session() as session:
+        assert session.get(VideoLocalDelivery, older).acknowledged
+        assert session.get(VideoLocalDelivery, newer).acknowledged
+    assert attempts == [newer, older, newer]
+    ledger = await get(client, "/ledger")
+    assert sorted(e["task_id"] for e in ledger if e["kind"] == "consume") == sorted([older, newer])
+
+
+@pytest.mark.asyncio
+async def test_poll_skips_history_and_records_page_by_customer_platform(env, rig, monkeypatch):
+    import base64
+    from contextlib import contextmanager
+    import sqlite3
+
+    client, _, _, license_state, _ = env
+    reference = base64.b64encode(b"\xff\xd8\xff" + b"x" * 150_000).decode()
+    payload = json.dumps({"mode": "image_to_video", "reference": reference})
+    records = [(f"{index:032x}", rig.owner, "douyin") for index in range(1, 61)]
+    records += [("a" * 32, rig.owner, "xhs"), ("b" * 32, rig.other_owner, "douyin")]
+    with rig.store.connect() as db:
+        db.executemany("""
+            INSERT INTO video_jobs (id, customer_id, request_key, input_hash, upstream_key, platform,
+                input, title, duration, resolution, ratio, points, status, created, updated)
+            VALUES (?, ?, ?, '', ?, ?, ?, 'History', 5, '1080P', '9:16', 7, 'ready', ?, ?)
+        """, [(i, owner, i, i, platform, payload, rig.now, rig.now) for i, owner, platform in records])
+        # Test both a tied timestamp and a boundary that would round in an ISO display string.
+        fractional_id = f"{41:032x}"
+        db.execute("UPDATE video_jobs SET created=? WHERE customer_id=? AND platform=? AND id>=?",
+                   (rig.now + 0.00000025, rig.owner, "douyin", fractional_id))
+
+    queries = []
+    connect = rig.store.connect
+
+    @contextmanager
+    def observe_poll():
+        with connect() as db:
+            db.set_trace_callback(queries.append)
+            db.set_authorizer(lambda op, table, column, *_:
+                sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_READ and table == "video_jobs" and column == "input"
+                else sqlite3.SQLITE_OK)
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.store, "connect", observe_poll)
+        managed.step()
+    job_queries = [query for query in queries if "video_jobs" in query]
+    assert len(job_queries) == 1 and "LIMIT" in job_queries[0]
+    assert "status = 'delivery'" in job_queries[0]
+
+    seen, cursor = [], None
+    while True:
+        params = {"platform": "douyin"}
+        if cursor:
+            params["before"] = cursor
+        response = await client.get("/api/ai-video/records", params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert 0 < len(page["jobs"]) <= 20
+        assert all(row["mode"] == "image_to_video" for row in page["jobs"])
+        seen.extend(row["id"] for row in page["jobs"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    expected = sorted((i for i, owner, platform in records if (owner, platform) == (rig.owner, "douyin")),
+                      reverse=True)
+    assert seen == expected
+    rig.bind_desktop(license_state, rig.other)
+    other_page = await get(client, "/records?platform=douyin")
+    assert [row["id"] for row in other_page["jobs"]] == ["b" * 32]
+    assert not (await get(client, "/status?platform=douyin&id=" + fractional_id))["jobs"]
+    rig.bind_desktop(license_state, rig.ident)
+    assert [row["id"] for row in (await get(client, "/records?platform=xhs"))["jobs"]] == ["a" * 32]
+    active = (await create_job(client, 5, image=True)).json()["id"]
+    rig.poll(1)
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.store, "connect", observe_poll)
+        assert rig.video.process_next()
+        response = await client.get("/api/ai-video/status", params={"platform": "douyin", "id": active})
+        assert response.status_code == 200, response.text
+        assert [(row["id"], row["status"]) for row in response.json()["jobs"]] == [(active, "delivery")]
 
 
 @pytest.mark.asyncio

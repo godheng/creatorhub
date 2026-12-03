@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 import re
 from typing import Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import tuple_
 from sqlmodel import select
 
 from app.agent.providers import ModelError
@@ -18,6 +20,7 @@ from app.services import ai_video as video, ai_video_managed as managed
 from app.submissions import submit_once
 
 router = APIRouter(prefix="/api/ai-video")
+RECORDS_PAGE = 20
 
 
 class GenerationIn(BaseModel):
@@ -106,19 +109,24 @@ def _require_key(request: Request) -> None:
 
 
 @router.get("/workbench")
-def workbench(platform: str):
+def workbench(platform: str, selected: str = ""):
     _platform(platform)
     cfg = video.settings()
     if cfg.mode == "commercial":
         try:
-            state = managed.workbench(platform)
+            state = managed.workbench(platform, selected)
             with get_session() as session:
                 owners = managed.legacy_owners(session, state["customer_id"])
-                history = session.exec(select(VideoGeneration).where(
+                query = select(VideoGeneration).where(
                     VideoGeneration.owner.in_(owners), VideoGeneration.platform == platform,
-                )).all()
+                )
+                history = session.exec(query.order_by(
+                    VideoGeneration.created_at.desc(), VideoGeneration.id.desc()).limit(3)).all()
+                if selected and not any(row.id == selected for row in history):
+                    history.extend(session.exec(query.where(VideoGeneration.id == selected)).all())
                 state["jobs"].extend({**_summary(row), "legacy": True} for row in history)
-            state["jobs"].sort(key=lambda row: row["created_at"], reverse=True)
+            state["jobs"] = _ordered_records(state["jobs"])
+            state["jobs"] = state["jobs"][:3] + [row for row in state["jobs"][3:] if row["id"] == selected]
             return state
         except HTTPException as exc:
             if exc.status_code != 403:
@@ -155,6 +163,76 @@ def workbench(platform: str):
             "quote_points": cfg.quote_points, "available": available, "frozen": frozen,
             "jobs": [_summary(job, latest.get(job.id)) for job in jobs],
         }
+
+
+def _ordered_records(rows):
+    def key(row):
+        created = row.get("created_order")
+        return (datetime.fromisoformat(row["created_at"]).timestamp() if created is None else created, row["id"])
+
+    return sorted(rows, key=key, reverse=True)
+
+
+@router.get("/records")
+def records(platform: str, before: str = Query("", max_length=80)):
+    _platform(platform)
+    if before:
+        try:
+            value, task_id = before.split("/")
+            created_order = float(value)
+            created = datetime.fromtimestamp(created_order, timezone.utc)
+            if not re.fullmatch(r"[0-9a-f]{32}", task_id):
+                raise ValueError()
+        except (ValueError, OSError, OverflowError) as exc:
+            raise HTTPException(422, "生成记录分页位置无效") from exc
+    cfg = video.settings()
+    limit = RECORDS_PAGE + 1
+    if cfg.mode == "commercial":
+        owner, jobs = managed.records(platform, before, limit)
+    else:
+        owner, jobs = _owner(cfg), []
+    with get_session() as session:
+        owners = managed.legacy_owners(session, owner) if cfg.mode == "commercial" else {owner}
+        query = select(VideoGeneration).where(
+            VideoGeneration.owner.in_(owners), VideoGeneration.platform == platform,
+        )
+        if before:
+            local_created = created.replace(tzinfo=None)
+            if created.timestamp() < created_order:
+                query = query.where(VideoGeneration.created_at <= local_created)
+            elif created.timestamp() > created_order:
+                query = query.where(VideoGeneration.created_at < local_created)
+            else:
+                query = query.where(tuple_(VideoGeneration.created_at, VideoGeneration.id) < tuple_(local_created, task_id))
+        rows = session.exec(query.order_by(VideoGeneration.created_at.desc(), VideoGeneration.id.desc()).limit(limit)).all()
+        latest = {}
+        if cfg.mode == "test" and rows:
+            publications = session.exec(select(VideoPublication).where(
+                VideoPublication.owner == owner, VideoPublication.platform == platform,
+                VideoPublication.task_id.in_([row.id for row in rows]),
+            ).order_by(VideoPublication.created_at)).all()
+            latest = {entry.task_id: entry for entry in publications}
+        for row in rows:
+            item = _summary(row, latest.get(row.id))
+            if cfg.mode == "commercial":
+                item["legacy"] = True
+            jobs.append(item)
+    jobs = _ordered_records(jobs)
+    page = jobs[:RECORDS_PAGE]
+    cursor = ""
+    if len(jobs) > RECORDS_PAGE:
+        last = page[-1]
+        order = last.get("created_order", datetime.fromisoformat(last["created_at"]).timestamp())
+        cursor = f"{order}/{last['id']}"
+    return {"jobs": page, "next_cursor": cursor}
+
+
+@router.get("/status")
+def status(platform: str, id: list[str] = Query(default=[], max_length=managed.POLL_LIMIT)):
+    _platform(platform)
+    if video.settings().mode != "commercial":
+        raise HTTPException(404, "AI 视频服务尚未开通")
+    return managed.status(platform, id)
 
 
 @router.get("/ledger")
@@ -367,9 +445,9 @@ def publish(task_id: str, body: PublicationIn, request: Request):
 def recheck(task_id: str):
     if video.settings().mode == "commercial":
         identity = managed.credentials()
-        snap = managed.snapshot(identity=identity)
+        snap = managed.job_detail(task_id, identity)
         owner = snap["customer_id"]
-        job = next((r for r in snap["jobs"] if r["id"] == task_id), None)
+        job = snap["job"]
         if job is None:
             with get_session() as session:
                 old = _legacy_job(session, owner, task_id)
@@ -480,8 +558,9 @@ def publish_source(task_id: str, platform: str):
     _platform(platform)
     if video.settings().mode != "commercial":
         raise HTTPException(404, "视频记录不存在")
-    state = managed.snapshot(platform)
-    if not any(row["id"] == task_id and row["status"] in {"delivery", "ready"} for row in state["jobs"]):
+    state = managed.job_detail(task_id, managed.credentials())
+    job = state["job"]
+    if not job or job["platform"] != platform or job["status"] not in {"delivery", "ready"}:
         with get_session() as session:
             old = _legacy_job(session, state["customer_id"], task_id)
             if not old or old.platform != platform or old.status != "ready":

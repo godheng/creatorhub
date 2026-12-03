@@ -11,7 +11,7 @@ import os
 import re
 import secrets
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
 from .compshare import CompShare, CreateRejected, FAILED, PENDING, ResultUnknown, https_asset
@@ -19,11 +19,26 @@ from .compshare import CompShare, CreateRejected, FAILED, PENDING, ResultUnknown
 DURATIONS = (5, 10, 15)
 PLATFORM = r"^(douyin|xhs|rednote|kuaishou|shipinhao|tiktok|bilibili|instagram|twitter|facebook|youtube)$"
 KEY = r"^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$"
+TASK_ID = r"^[a-f0-9]{32}$"
+POLL_LIMIT = 50
+JOB_STATE = "j.id, j.status, j.error, j.duration, j.ratio, j.resolution, j.delivery_problem, j.updated"
 log = logging.getLogger(__name__)
 
 
 def timestamp(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def parse_cursor(cursor):
+    try:
+        value, task_id = cursor.split("/")
+        created = float(value)
+        timestamp(created)
+        if re.fullmatch(TASK_ID, task_id):
+            return created, task_id
+    except (ValueError, OSError, OverflowError):
+        pass
+    raise HTTPException(422, "生成记录分页位置无效")
 
 
 class JobInput(BaseModel):
@@ -104,6 +119,9 @@ class VideoService:
                 );
                 CREATE INDEX IF NOT EXISTS video_jobs_tracking ON video_jobs(status, next_poll);
                 CREATE INDEX IF NOT EXISTS video_jobs_history ON video_jobs(customer_id, platform, created);
+                CREATE INDEX IF NOT EXISTS video_jobs_records ON video_jobs(customer_id, platform, created DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS video_jobs_delivery ON video_jobs(customer_id, created DESC, id DESC)
+                    WHERE status = 'delivery';
                 CREATE TABLE IF NOT EXISTS video_ledger (
                     id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES video_customers(id),
                     task_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, points INTEGER NOT NULL,
@@ -220,8 +238,8 @@ class VideoService:
                 for r in db.execute("SELECT * FROM video_ledger WHERE customer_id=? ORDER BY rowid DESC", (owner,))]
 
     @staticmethod
-    def job(db, owner, task_id):
-        row = db.execute("SELECT * FROM video_jobs WHERE id=? AND customer_id=?", (task_id, owner)).fetchone()
+    def job(db, owner, task_id, columns="*"):
+        row = db.execute(f"SELECT {columns} FROM video_jobs WHERE id=? AND customer_id=?", (task_id, owner)).fetchone()
         if row is None:
             raise HTTPException(404, "视频记录不存在")
         return row
@@ -230,16 +248,37 @@ class VideoService:
     def spec(row):
         return {k: row[k] for k in ("duration", "ratio", "resolution")}
 
-    def summary(self, db, row):
-        data = json.loads(row["input"])
+    def state(self, db, row):
         settlement = db.execute("SELECT kind FROM video_ledger WHERE id=?", (row["id"] + ":settled",)).fetchone()
         billing = settlement["kind"] if settlement else "frozen"
         if db.execute("SELECT 1 FROM video_ledger WHERE id=?", (row["id"] + ":refund",)).fetchone():
             billing = "refunded"
-        return {**{k: row[k] for k in ("id", "title", "platform", "points", "status", "error")},
-                "mode": data["mode"], "spec": self.spec(row), "billing": billing,
+        return {**{k: row[k] for k in ("id", "status", "error")},
+                "spec": self.spec(row), "billing": billing,
                 "delivery_problem": row["delivery_problem"],
-                "created_at": timestamp(row["created"]), "updated_at": timestamp(row["updated"])}
+                "updated_at": timestamp(row["updated"])}
+
+    def summary(self, db, row):
+        mode = row["mode"] if "mode" in row.keys() else json.loads(row["input"])["mode"]
+        return {**self.state(db, row), **{k: row[k] for k in ("title", "platform", "points")},
+                "mode": mode, "created_at": timestamp(row["created"])}
+
+    def records(self, db, owner, platform, limit, before="", task_id=""):
+        where = "j.customer_id=? AND j.platform=?"
+        params = [owner, platform]
+        if before:
+            created, previous_id = parse_cursor(before)
+            where += " AND (j.created, j.id) < (?, ?)"
+            params += [created, previous_id]
+        if task_id:
+            where += " AND j.id=?"
+            params.append(task_id)
+        rows = db.execute(f"""
+            SELECT {JOB_STATE}, j.title, j.platform, j.points, j.created,
+                json_extract(j.input, '$.mode') AS mode
+            FROM video_jobs j WHERE {where} ORDER BY j.created DESC, j.id DESC LIMIT ?
+        """, (*params, limit))
+        return [{**self.summary(db, row), "created_order": row["created"]} for row in rows]
 
     def submit(self, db, owner, key, body):
         data = body.model_dump_json()
@@ -294,7 +333,8 @@ class VideoService:
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("""
-                SELECT * FROM video_jobs WHERE status IN ('queued','generating','uncertain')
+                SELECT id, customer_id, upstream_id, upstream_key, first_attempt, duration, resolution, ratio
+                FROM video_jobs WHERE status IN ('queued','generating','uncertain')
                 AND next_poll<=? ORDER BY next_poll, created LIMIT 1
             """, (now,)).fetchone()
             if not row:
@@ -320,7 +360,8 @@ class VideoService:
                 else:
                     raise ResultUnknown()
             else:
-                data = json.loads(row["input"])
+                with self.store.connect() as db:
+                    data = json.loads(self.job(db, row["customer_id"], row["id"], "input")["input"])
                 upstream_id = self.provider.create(row["upstream_key"], self.spec(row),
                                                    data["prompt"], data["reference"])
                 self.record_poll(row, "generating", upstream_id=upstream_id, delay=0)
@@ -336,7 +377,8 @@ class VideoService:
     def record_poll(self, previous, status, error="", *, upstream_id=None, result=None, delay=5):
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = self.job(db, previous["customer_id"], previous["id"])
+            row = self.job(db, previous["customer_id"], previous["id"],
+                           "id, customer_id, points, status, upstream_id, upstream_status")
             if (row["status"] not in {"queued", "generating", "uncertain"}
                     or row["upstream_id"] != previous["upstream_id"]):
                 return
@@ -413,22 +455,73 @@ class VideoService:
             return x_license_id, x_device_id, authorization[7:]
 
         @router.get("/workbench")
-        def workbench(platform: str = "", identity=Depends(device)):
+        def workbench(platform: str = "", selected: str = "", identity=Depends(device)):
             if platform and not re.fullmatch(PLATFORM, platform):
                 raise HTTPException(422, "请选择单个发布平台")
             with self.store.connect() as db:
                 owner = self.authenticate(db, identity)
-                rows = db.execute("""
-                    SELECT * FROM video_jobs WHERE customer_id=? AND (platform=? OR ?='')
-                    ORDER BY created DESC
-                """, (owner, platform, platform))
                 prices = self.quotes()
                 licenses = [row["license_id"] for row in db.execute(
                     "SELECT license_id FROM video_license_customers WHERE customer_id=?", (owner,))]
+                jobs = self.records(db, owner, platform, 3) if platform else []
+                if platform and selected and all(row["id"] != selected for row in jobs):
+                    jobs.extend(self.records(db, owner, platform, 1, task_id=selected))
                 return {"customer_id": owner, "license_ids": licenses, **self.balance(db, owner), "quotes": prices,
                         "generation_available": bool(prices and self.provider.enabled),
                         "contact": os.environ.get("AISPACE_VIDEO_RECHARGE_CONTACT", ""),
-                        "jobs": [self.summary(db, row) for row in rows]}
+                        "jobs": jobs}
+
+        @router.get("/records")
+        def records(platform: str = Query(pattern=PLATFORM), before: str = Query("", max_length=80),
+                    limit: int = Query(21, ge=1, le=21), identity=Depends(device)):
+            with self.store.connect() as db:
+                owner = self.authenticate(db, identity)
+                return {"customer_id": owner, "jobs": self.records(db, owner, platform, limit, before)}
+
+        @router.get("/status")
+        def status(platform: str = Query(pattern=PLATFORM), id: list[str] = Query(default=[], max_length=POLL_LIMIT),
+                   identity=Depends(device)):
+            with self.store.connect() as db:
+                owner = self.authenticate(db, identity)
+                jobs = []
+                if id:
+                    placeholders = ",".join("?" for _ in id)
+                    rows = db.execute(f"""
+                        SELECT {JOB_STATE} FROM video_jobs j WHERE j.customer_id=? AND j.platform=?
+                        AND j.id IN ({placeholders})
+                    """, (owner, platform, *id))
+                    jobs = [self.state(db, row) for row in rows]
+                return {"customer_id": owner, **self.balance(db, owner), "jobs": jobs}
+
+        @router.get("/pending")
+        def pending(before: str = Query("", max_length=80), id: list[str] = Query(default=[], max_length=POLL_LIMIT),
+                    identity=Depends(device)):
+            with self.store.connect() as db:
+                owner = self.authenticate(db, identity)
+                params = [owner]
+                where = "status = 'delivery'"
+                if id:
+                    placeholders = ",".join("?" for _ in id)
+                    where = f"status IN ('delivery','ready') AND id IN ({placeholders})"
+                    params.extend(id)
+                elif before:
+                    created, previous_id = parse_cursor(before)
+                    where += " AND (created, id) < (?, ?)"
+                    params.extend((created, previous_id))
+                rows = db.execute(f"""
+                    SELECT id, status, duration, ratio, resolution, created FROM video_jobs
+                    WHERE customer_id=? AND {where} ORDER BY created DESC, id DESC LIMIT ?
+                """, (*params, POLL_LIMIT)).fetchall()
+                cursor = f"{rows[-1]['created']}/{rows[-1]['id']}" if len(rows) == POLL_LIMIT and not id else ""
+                return {"customer_id": owner, "next_cursor": cursor,
+                        "jobs": [{"id": row["id"], "status": row["status"], "spec": self.spec(row)} for row in rows]}
+
+        @router.get("/jobs/{task_id}")
+        def job(task_id: str, identity=Depends(device)):
+            with self.store.connect() as db:
+                owner = self.authenticate(db, identity)
+                row = self.job(db, owner, task_id, "platform")
+                return {"customer_id": owner, "job": self.records(db, owner, row["platform"], 1, task_id=task_id)[0]}
 
         @router.get("/ledger")
         def ledger(identity=Depends(device)):
@@ -453,7 +546,7 @@ class VideoService:
         def asset(task_id: str, identity=Depends(device)):
             with self.store.connect() as db:
                 owner = self.authenticate(db, identity)
-                row = self.job(db, owner, task_id)
+                row = self.job(db, owner, task_id, "status, upstream_id, duration, ratio, resolution")
                 if row["status"] not in {"delivery", "ready"}:
                     raise HTTPException(409, "上游成片尚不可用")
             try:
@@ -466,7 +559,7 @@ class VideoService:
                     or any(result.get(k) != v for k, v in self.spec(row).items())):
                 raise HTTPException(503, "原任务暂未返回符合规格的成片地址")
             with self.store.connect() as db:
-                if self.authenticate(db, identity) != owner or self.job(db, owner, task_id)["status"] not in {"delivery", "ready"}:
+                if self.authenticate(db, identity) != owner or self.job(db, owner, task_id, "status")["status"] not in {"delivery", "ready"}:
                     raise HTTPException(409, "任务状态已变化")
             return {"url": url, "spec": self.spec(row)}
 
@@ -474,7 +567,7 @@ class VideoService:
         def problem(task_id: str, body: Problem, identity=Depends(device)):
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = self.job(db, self.authenticate(db, identity), task_id)
+                row = self.job(db, self.authenticate(db, identity), task_id, "status")
                 if row["status"] in {"delivery", "ready"}:
                     db.execute("UPDATE video_jobs SET delivery_problem=? WHERE id=?", (body.code, task_id))
             return {"ok": True}
@@ -484,7 +577,8 @@ class VideoService:
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 owner = self.authenticate(db, identity)
-                row = self.job(db, owner, task_id)
+                row = self.job(db, owner, task_id,
+                               "id, customer_id, points, status, upstream_status, duration, ratio, delivery_problem")
                 if row["status"] not in {"delivery", "ready"} or row["upstream_status"] != "succeeded":
                     raise HTTPException(409, "上游成功状态尚未确认")
                 if (body.width, body.height, body.duration, body.ratio) != (1080, 1920, row["duration"], row["ratio"]):

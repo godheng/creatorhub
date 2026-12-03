@@ -429,6 +429,7 @@ async def step_generation(cfg: Settings, owner: str) -> None:
 
 
 async def run_worker() -> None:
+    delivery_cursor = ""
     while True:
         try:
             cfg = settings()
@@ -436,7 +437,7 @@ async def run_worker() -> None:
                 from app.services import ai_video_managed
                 from fastapi import HTTPException
                 try:
-                    await asyncio.to_thread(ai_video_managed.step)
+                    delivery_cursor = await asyncio.to_thread(ai_video_managed.step, delivery_cursor)
                 except HTTPException:
                     # Authorization or connectivity is rechecked on the next tick.
                     await asyncio.sleep(5)
