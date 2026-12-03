@@ -1,17 +1,19 @@
 """Browser acceptance for the managed client, desktop recovery and save-as."""
 import asyncio
 from contextlib import suppress
+import random
 import re
 import socket
 from urllib.parse import urlsplit
 
 from patchright.async_api import async_playwright, expect
+from PIL import Image
 import pytest
 import uvicorn
 
 from app.main import app
 from app.services import ai_video_managed as managed
-from test_ai_video import env, get, image_bytes, snapshot
+from test_ai_video import env, get, snapshot
 from test_ai_video_managed import rig, make_media, reject_create_at_proxy
 
 
@@ -91,8 +93,12 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             assert await page.evaluate("navigator.clipboard.readText()") == rig.owner
             await page.locator("#av-contact-dialog [data-av-close]").click()
             await page.locator("#av-mode-image").click()
-            await page.locator("#av-image").set_input_files(
-                {"name": "still.png", "mimeType": "image/png", "buffer": image_bytes()})
+            reference = tmp_path / "large-reference.png"
+            pixels = random.Random(19).randbytes(2048 * 2048 * 3)
+            with Image.frombytes("RGB", (2048, 2048), pixels) as image:
+                image.save(reference, "PNG")
+            assert 10 * 1024 * 1024 < reference.stat().st_size < 25 * 1024 * 1024
+            await page.locator("#av-image").set_input_files(reference)
             await expect(page.locator("#av-crop")).to_be_visible()
             assert await page.locator("#av-crop").evaluate("el => Math.abs(el.clientWidth/el.clientHeight-9/16) < .02")
             await page.locator("#av-description").fill("第一条")

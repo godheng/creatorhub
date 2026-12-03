@@ -16,6 +16,8 @@ ai_video:
 
 服务默认使用设备授权 HTTPS 域名。只有授权环境单独配置视频入口时，才在桌面设置 `AISPACE_VIDEO_SERVICE_URL` 指向另一 HTTPS 域名。终端用户继续正常激活，无需配置优云 Key。生成前在工作台选择 5、10 或 15 秒，默认 5 秒。每笔记录保留确认的报价与规格。
 
+图生视频可选择一张 25 MiB 以内、最多 5000 万像素的 JPG、PNG 或 WebP 静态图。桌面端会在本机裁剪为 9:16 并转成 JPEG，创建任务时上传处理后的参考图。
+
 从工作台进入发布表单时，素材旁会标明内容由 AI 生成。哔哩哔哩表单预选「含AI生成内容」。核对账号、文案和平台声明后，在确认框中确认提交。
 
 保存目录使用「设置 → 下载设置」的下载目录，留空使用应用媒体目录。桌面进程把优云视频先下载到本机的 `ai-video-private/incoming/`，完成解码和规格校验后原子保存到下载目录下的 `AiSpaceKit AI 视频/<客户编号>/`。原生对齐宽度 1088 按整帧缩放到 1080，输出 1080×1920、方形像素 H.264 MP4，保留画面 AIGC 水印、音轨和 FFmpeg 可映射的元数据。工作台的「下载视频」支持再下载一份，「打开文件位置」定位已保存文件，「前往发布」把已保存文件带入当前平台的发布表单。原来保存在本机、所属授权已关联该客户的一期记录以 720p、5 秒规格展示和下载。旧模拟积分仍在本机测试账本中。
@@ -37,6 +39,10 @@ ai_video:
 
 [优云 MiniMax H3 视频任务 API](https://www.compshare.cn/docs/minimax-h3/api/minimax-h3-video-api) · [优云积分与计费](https://compshare.cn/docs/minimax-h3/billing)
 
+## 发布后待办
+
+- [ ] **优先把优云参考图改为 HTTPS 链接。** 本版保留 Base64 Data URL，创建任务路由的请求体上限为 25 MiB。后续由客户端上传处理后的参考图，授权服务向优云传临时 HTTPS 链接。验收覆盖优云异步取图、链接过期时的恢复、失败重试和素材清理。
+
 ## 本地验收
 
 ```powershell
@@ -45,6 +51,6 @@ npm run build:ui
 .venv/Scripts/python.exe -m pytest -q tests/ai_video_managed_browser.py tests/ai_video_browser.py
 ```
 
-验证 Nginx 配置时，把 `AISPACE_TEST_NGINX` 指向本机 Nginx 可执行文件，再运行 `.venv/Scripts/python.exe -m pytest -q -s tests/test_ai_video_managed.py -k nginx_jobs_limit`。用例在回环地址启动临时代理和授权服务，并通过安装客户端的优化接口准备参考图。
+验证 Nginx 配置时，把 `AISPACE_TEST_NGINX` 指向本机 Nginx 可执行文件，再运行 `.venv/Scripts/python.exe -m pytest -q -s tests/test_ai_video_managed.py -k nginx_jobs_limit`。用例在回环地址启动临时代理和授权服务，验证客户端压缩的参考图、25 MiB 创建请求、超限拒绝及其他路由的原有上限。
 
 模拟验收使用隔离的授权库、测试客户、测试充值和供测试生成的 MP4。旧一期模拟可继续用 `mode: test`、`optimizer: mock`、`video_model: mock` 及 `test_initial_points` 开启，按一期 720p、5 秒规则运行。正式 Key、优云真实付费生成、生产授权后台部署和实际社媒发布需分别获准。真实端到端联调需量测成片地址免头直下条件、有效期、同任务重查能否刷新地址，以及优云实际用量和水印表现。

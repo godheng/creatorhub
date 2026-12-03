@@ -29,6 +29,24 @@ def image_bytes():
     return output.getvalue()
 
 
+def test_reference_photo_accepts_48_megapixels_and_reports_input_limits():
+    with BytesIO() as source:
+        with Image.new("L", (8000, 6000), 128) as photo:
+            photo.save(source, "JPEG")
+        with Image.open(BytesIO(video.normalize_reference(source.getvalue()))) as result:
+            assert result.size == (video.WIDTH, video.HEIGHT)
+            assert result.format == "JPEG"
+
+    with BytesIO() as source:
+        with Image.new("L", (8000, 6300), 128) as photo:
+            photo.save(source, "JPEG")
+        with pytest.raises(ValueError, match="5000 万像素"):
+            video.normalize_reference(source.getvalue())
+
+    with pytest.raises(ValueError, match="25 MiB"):
+        video.normalize_reference(bytes(25 * 1024 * 1024 + 1))
+
+
 @pytest_asyncio.fixture
 async def env(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
