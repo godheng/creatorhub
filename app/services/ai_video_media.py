@@ -11,6 +11,9 @@ import httpx
 from app.runtime_tools import find_ffmpeg
 
 
+MIN_VIDEO_SECONDS = 4
+
+
 class DeliveryPending(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
@@ -55,7 +58,7 @@ def ffmpeg_run(executable, args, timeout):
         raise DeliveryPending("validation_pending", "本机校验程序暂时不可用，恢复后继续") from exc
 
 
-def media_info(executable, path, duration, *, native=False):
+def media_info(executable, path, *, native=False):
     with path.open("rb") as stream:
         if stream.read(12)[4:8] != b"ftyp":
             return None
@@ -71,14 +74,23 @@ def media_info(executable, path, duration, *, native=False):
             raise DeliveryPending("validation_pending", "本机暂时无法校验成片，恢复后继续")
         return None
 
-    frames = re.findall(r" n:\s*\d+.*?pts_time:([-\d.]+).*?fmt:(\w+).*?sar:(\d+)/(\d+).*?s:(\d+)x(\d+)", report)
-    container = re.search(r"Duration: (\d+):(\d+):([\d.]+), start: ([-\d.]+)", report)
-    if not frames or not container:
+    frames = re.findall(
+        r" n:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:\S+\s+"
+        r"(?:duration:\s*(-?\d+|NOPTS)\s+duration_time:\S+\s+)?"
+        r"[^\r\n]*?fmt:(\w+).*?sar:(\d+)/(\d+).*?s:(\d+)x(\d+)", report,
+    )
+    time_base = re.search(r"config in time_base: ([1-9]\d*)/([1-9]\d*)", report)
+    if not frames or not time_base:
         return None
-    seconds = int(container[1]) * 3600 + int(container[2]) * 60 + float(container[3])
-    if abs(seconds - duration) > .12 or float(frames[-1][0]) - float(frames[0][0]) < duration - .16:
+    first_pts, last_pts = int(frames[0][0]), int(frames[-1][0])
+    reported_duration = frames[-1][1]
+    last_frame_duration = int(reported_duration) if reported_duration.lstrip("-").isdigit() else 0
+    if last_frame_duration <= 0 and len(frames) > 1:
+        # Older FFmpeg versions omit frame duration. Use the last observed frame interval.
+        last_frame_duration = max(0, last_pts - int(frames[-2][0]))
+    if (last_pts - first_pts + last_frame_duration) * int(time_base[1]) < MIN_VIDEO_SECONDS * int(time_base[2]):
         return None
-    sizes = {(int(w), int(h), int(n), int(d)) for _, _, n, d, w, h in frames}
+    sizes = {(int(w), int(h), int(n), int(d)) for _, _, _, n, d, w, h in frames}
     if len(sizes) != 1:
         return None
     w, h, n, d = sizes.pop()
@@ -90,15 +102,15 @@ def media_info(executable, path, duration, *, native=False):
     if not n or not d or (w * n * 16 != h * d * 9 and not (native and w == 1088 and n == d)):
         return None
     compatible = (declared_sar and "Video: h264" in report and
-                  all(fmt in ("yuv420p", "yuvj420p") for _, fmt, *_ in frames))
+                  all(fmt in ("yuv420p", "yuvj420p") for _, _, fmt, *_ in frames))
     return w, h, compatible
 
 
-def verify_and_save(source: Path, target: Path, duration: int):
+def verify_and_save(source: Path, target: Path):
     executable = find_ffmpeg()
     if not executable:
         raise DeliveryPending("validation_pending", "本机 FFmpeg 暂时不可用，恢复后继续")
-    before = media_info(executable, source, duration, native=True)
+    before = media_info(executable, source, native=True)
     if not before:
         raise DeliveryPending("invalid_media", "原任务成片损坏或规格不符，等待核对")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +129,7 @@ def verify_and_save(source: Path, target: Path, duration: int):
                 str(staged)], 180)
             if result.returncode:
                 raise DeliveryPending("validation_pending", "本机成片规范化暂未完成，恢复后继续")
-        if media_info(executable, staged, duration) != (1080, 1920, True):
+        if media_info(executable, staged) != (1080, 1920, True):
             raise DeliveryPending("invalid_media", "规范化成片校验未通过，等待核对")
         with staged.open("r+b") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()

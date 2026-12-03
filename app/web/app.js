@@ -15382,6 +15382,10 @@ const AiVideo = (() => {
   const isPending = row => row.local_recovering || ["queued", "generating", "uncertain", "delivery", "review"].includes(row.status)
     || ["queued", "submitted", "reviewing", "uncertain"].includes(row.publication?.status);
   const quote = () => data?.quotes?.[input().duration] ?? data?.quote_points;
+  function downloadLabel(row) {
+    if (row && downloading.has(row.id)) return "正在取回…";
+    return row?.downloadable && !row.local_saved ? "取回成片" : "下载视频";
+  }
   const specText = spec => spec ? [spec.ratio, spec.duration + " 秒", spec.resolution, "MP4"].filter(Boolean).join(" · ") : "";
   const text = (id, value) => { $(id).textContent = value; };
   const message = value => {
@@ -15426,7 +15430,7 @@ const AiVideo = (() => {
       const amount = { consume: "已扣 ", release: "已解冻 ", refunded: "已返还 ", frozen: "冻结 " }[row.billing] || "冻结 ";
       return `<tr><td><b>${esc(row.title)}</b><div class="mut">${esc(specText(row.spec))}</div></td><td>${AI_VIDEO_MODES[row.mode]}</td>
         <td><span class="pill ${AI_VIDEO_PILL[row.status]}">${AI_VIDEO_JOB_LABEL[row.status]}</span><div class="mut">${esc(row.error)}</div></td>
-        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button>${row.downloadable ? `<button type="button" class="ghost sm" data-av-download="${esc(row.id)}" ${downloading.has(row.id) ? "disabled" : ""}>下载视频</button>` : ""}${row.local_saved ? `<button type="button" class="ghost sm" data-av-reveal="${esc(row.id)}">打开文件位置</button>` : ""}${["failed", "unavailable"].includes(row.status) ? `<button type="button" class="ghost sm" data-av-regenerate="${esc(row.id)}">重新生成</button>` : ""}</td></tr>`;
+        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button>${row.downloadable ? `<button type="button" class="ghost sm" data-av-download="${esc(row.id)}" ${downloading.has(row.id) ? "disabled" : ""}>${downloadLabel(row)}</button>` : ""}${row.local_saved ? `<button type="button" class="ghost sm" data-av-reveal="${esc(row.id)}">打开文件位置</button>` : ""}${["failed", "unavailable"].includes(row.status) ? `<button type="button" class="ghost sm" data-av-regenerate="${esc(row.id)}">重新生成</button>` : ""}</td></tr>`;
     }).join("") || '<tr><td colspan="5" class="mut av-empty">暂无生成记录</td></tr>');
   }
 
@@ -15447,7 +15451,8 @@ const AiVideo = (() => {
     status.textContent = publication ? pubStatusLabel(publication) : "未发布";
     text("av-preview-title", row?.title || "暂无成片");
     text("av-preview-spec", specText(row?.spec));
-    text("av-local-status", row?.local_saved ? "已保存到本机" : "");
+    text("av-local-status", row && downloading.has(row.id) ? "正在取回原任务成片，校验通过后会保存到本机。" : row?.local_saved ? "已保存到本机" : "");
+    text("av-download", downloadLabel(row));
     $("av-download").disabled = !row?.downloadable || downloading.has(row.id);
     $("av-save-as").hidden = !row?.local_saved;
     $("av-reveal").hidden = !row?.local_saved;

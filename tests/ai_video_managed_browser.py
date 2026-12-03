@@ -174,8 +174,23 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             assert [entry["task_id"] for entry in ledger if entry["kind"] == "freeze"] == [task]
             rig.poll()
             assert len(rig.sim.jobs) == 1
-            await asyncio.to_thread(managed.step)
+            await page.get_by_role("button", name="刷新当前页面", exact=True).click()
+            await expect(page.locator("#av-download")).to_have_text("取回成片")
+            allow_recheck = asyncio.Event()
+
+            async def wait_for_recheck(route):
+                await allow_recheck.wait()
+                await route.continue_()
+
+            await page.route(f"**/api/ai-video/jobs/{task}/recheck", wait_for_recheck, times=1)
+            await page.locator("#av-download").click()
+            try:
+                await expect(page.locator("#av-download")).to_have_text("正在取回…")
+                await expect(page.locator("#av-local-status")).to_contain_text("正在取回原任务成片")
+            finally:
+                allow_recheck.set()
             await expect(page.locator("#av-local-status")).to_have_text("已保存到本机", timeout=25000)
+            await expect(page.locator("#av-download")).to_have_text("下载视频")
             await expect(page.locator("#av-preview-spec")).to_contain_text("10 秒")
             await expect(page.locator("#av-publish-open")).to_be_enabled()
             assert "/api/ai-video/status" in reads
