@@ -7,6 +7,11 @@ import io
 import json
 import logging
 import os
+import re
+import shutil
+import subprocess
+import threading
+from collections import defaultdict
 from pathlib import Path
 from typing import Literal
 
@@ -50,7 +55,9 @@ class Settings(BaseModel):
     template_path: str = "video-prompt-templates.yaml"
     quote_points: int = Field(default=8, gt=0, le=100000)
     test_initial_points: int = Field(default=0, ge=0, le=1000000)
-    test_generation_result: Literal["success", "failed", "uncertain"] = "success"
+    test_generation_result: Literal["success", "failed", "uncertain", "rejected"] = "success"
+    test_asset_result: Literal["valid", "empty", "corrupt"] = "valid"
+    test_recovery_result: Literal["available", "unavailable", "uncertain"] = "available"
     test_publish_result: Literal["success", "failed", "uncertain"] = "success"
     test_douyin_account: TestPublishAccount | None = None
 
@@ -199,25 +206,111 @@ async def render_mock(task: VideoGeneration, reference: bytes) -> None:
         working.unlink(missing_ok=True)
 
 
+# Serialize inspection, replacement and settlement for each local asset.
+_asset_locks = defaultdict(threading.RLock)
+
+
+def valid_asset(path: Path) -> bool:
+    """Decode the entire MP4, including its final frames, before accepting it."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("成片校验运行环境不可用，等待复查")
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with path.open("rb") as stream:
+            if stream.read(12)[4:8] != b"ftyp":
+                return False
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-xerror", "-i", str(path),
+             "-map", "0:v:0", "-an", "-vf", "showinfo", "-f", "null", "-"],
+            capture_output=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        report = result.stderr.decode("utf-8", errors="replace")
+        frames = re.findall(r" n:\s*\d+.*?pts_time:([\d.]+).*?fmt:(\w+).*?s:(\d+)x(\d+)", report)
+        duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
+        if result.returncode or not frames or not duration:
+            return False
+        seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
+        return (abs(seconds - SECONDS) <= .1 and float(frames[-1][0]) >= 4.8
+                and all(fmt in ("yuv420p", "yuvj420p") and (int(w), int(h)) == (WIDTH, HEIGHT)
+                        for _, fmt, w, h in frames)
+                and "Video: h264" in report)
+    except OSError:
+        return False
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("成片校验超时，等待复查") from exc
+
+
+def upstream_asset(task_id: str) -> Path:
+    return asset_path(task_id).with_suffix(".upstream.mp4")
+
+
 def settle(task_id: str, status: str, error: str = "") -> None:
-    """A completion receipt can be repeated or arrive after another terminal receipt."""
-    if status not in ("ready", "failed", "uncertain"):
+    """Persist a receipt and its ledger adjustment in one transaction."""
+    if status not in ("ready", "failed", "uncertain", "unavailable"):
         raise ValueError("Unsupported video receipt")
-    with get_session() as session:
+    with _asset_locks[task_id], get_session() as session:
         write_lock(session)
         task = session.get(VideoGeneration, task_id)
         if not task or task.status not in ("generating", "uncertain"):
             return
-        if status == "ready" and not asset_path(task.id).is_file():
-            status, error = "uncertain", "成片暂不可用，等待核对"
-        if status in ("ready", "failed"):
-            session.add(VideoLedgerEntry(
-                key=task.id + ":settled", owner=task.owner, task_id=task.id,
-                kind="consume" if status == "ready" else "release", points=task.points,
-                available_delta=task.points if status == "failed" else 0, frozen_delta=-task.points,
-            ))
+        if status == "ready" and not valid_asset(asset_path(task.id)):
+            status, error = "uncertain", "成片校验未通过，正在取回原任务成片"
+            task.upstream_status = "success"
+        settled = session.get(VideoLedgerEntry, task.id + ":settled")
+        if settled and settled.kind == "consume" and status == "failed":
+            return
+        if status in ("ready", "failed", "unavailable"):
+            if settled is None:
+                session.add(VideoLedgerEntry(
+                    key=task.id + ":settled", owner=task.owner, task_id=task.id,
+                    kind="consume" if status == "ready" else "release", points=task.points,
+                    available_delta=0 if status == "ready" else task.points, frozen_delta=-task.points,
+                ))
+            elif settled.kind == "consume" and status != "ready":
+                if not session.get(VideoLedgerEntry, task.id + ":refund"):
+                    session.add(VideoLedgerEntry(
+                        key=task.id + ":refund", owner=task.owner, task_id=task.id,
+                        kind="refund", points=task.points, available_delta=task.points,
+                    ))
         task.status, task.error, task.updated_at = status, error, now()
         session.commit()
+
+
+def inspect_ready(task_id: str) -> bool:
+    """Browser reports only request inspection. They never authorize a refund."""
+    with _asset_locks[task_id], get_session() as session:
+        write_lock(session)
+        task = session.get(VideoGeneration, task_id)
+        if not task or task.status != "ready":
+            return False
+        try:
+            if valid_asset(asset_path(task.id)):
+                return True
+        except RuntimeError:
+            pass
+        task.status, task.error = "uncertain", "成片播放异常，正在核对原任务成片"
+        task.upstream_status, task.updated_at = "success", now()
+        session.commit()
+        return False
+
+
+def recover_asset(task: VideoGeneration, cfg: Settings) -> None:
+    """Retrieve the original mock provider output using the same task identity."""
+    with _asset_locks[task.id]:
+        if valid_asset(asset_path(task.id)):
+            settle(task.id, "ready")
+        elif cfg.test_recovery_result == "uncertain":
+            settle(task.id, "uncertain", "正在核对原任务成片，请稍后重试播放")
+        elif cfg.test_recovery_result == "available" and valid_asset(upstream_asset(task.id)):
+            target = asset_path(task.id)
+            temp = target.with_suffix(".restore.mp4")
+            shutil.copyfile(upstream_asset(task.id), temp)
+            temp.replace(target)
+            settle(task.id, "ready")
+        else:
+            settle(task.id, "unavailable", "成片不可用，原任务成片无法恢复，本次积分已退回")
 
 
 def test_publish_account(cfg: Settings, platform: str):
@@ -229,6 +322,11 @@ def test_publish_account(cfg: Settings, platform: str):
 
 
 def step_publications(cfg: Settings, owner: str) -> None:
+    with get_session() as session:
+        ids = session.exec(select(VideoPublication.task_id).where(
+            VideoPublication.owner == owner, VideoPublication.status == "queued",
+        )).all()
+    playable = {task_id: inspect_ready(task_id) for task_id in ids}
     statuses = PUB_ACTIVE if cfg.test_publish_result != "uncertain" else ("queued", "submitted", "reviewing")
     with get_session() as session:
         write_lock(session)
@@ -242,7 +340,7 @@ def step_publications(cfg: Settings, owner: str) -> None:
                 account = test_publish_account(cfg, row.platform)
                 if not account or account.id != row.account_id:
                     row.status, row.error = "failed", "发布账号授权已失效"
-                elif not asset_path(row.task_id).is_file():
+                elif not playable.get(row.task_id, False):
                     row.status, row.error = "failed", "成片不可用"
                 else:
                     row.status, row.receipt = "submitted", "mock-" + row.id
@@ -263,34 +361,44 @@ async def step_generation(cfg: Settings, owner: str) -> None:
         write_lock(session)
         task = session.exec(select(VideoGeneration).where(
             VideoGeneration.owner == owner, VideoGeneration.model == "mock",
-            VideoGeneration.status.in_(GEN_ACTIVE if cfg.test_generation_result != "uncertain"
-                                       else ("queued", "generating")),
-        ).order_by(VideoGeneration.created_at).limit(1)).first()
+            VideoGeneration.status.in_(GEN_ACTIVE),
+        ).order_by(VideoGeneration.updated_at).limit(1)).first()
         if not task:
             return
         if task.status == "queued":
-            task.status, task.updated_at = "generating", now()
+            task.status, task.upstream_status, task.updated_at = "generating", "pending", now()
             session.commit()
             return
-        # An interrupted mock render is safe to resume, since it never calls an
-        # external provider. A saved asset can be reconciled without rendering again.
         opt = session.get(VideoOptimization, task.optimization_id)
         reference = opt.reference if opt and opt.owner == owner else b""
+        task.updated_at = now()
+        session.commit()
+        session.refresh(task)
         session.expunge(task)
-    if asset_path(task.id).is_file():
-        settle(task.id, "ready")
-    elif cfg.test_generation_result == "uncertain":
-        settle(task.id, "uncertain", "模拟生成结果待核对")
-    elif cfg.test_generation_result == "failed":
-        settle(task.id, "failed", "模拟模型确认生成失败")
-    else:
-        try:
-            await render_mock(task, reference)
-        except (OSError, ValueError, TimeoutError):
-            log.exception("Test video generation failed for %s", task.id)
-            settle(task.id, "failed", "测试成片生成失败")
+    try:
+        if task.upstream_status == "success":
+            await asyncio.to_thread(recover_asset, task, cfg)
+        elif asset_path(task.id).exists():
+            # Legacy interrupted tasks also pass the exact same settlement gate.
+            await asyncio.to_thread(settle, task.id, "ready")
+        elif cfg.test_generation_result == "uncertain":
+            settle(task.id, "uncertain", "生成结果尚未确认，正在核对原任务")
+        elif cfg.test_generation_result in ("failed", "rejected"):
+            error = ("素材或提示词未通过审核，请修改参考图片或提示词后重新生成"
+                     if cfg.test_generation_result == "rejected" else "上游已确认生成失败，本次积分已解冻")
+            settle(task.id, "failed", error)
         else:
-            settle(task.id, "ready")
+            # This is the mock provider's completion of the original task, not
+            # a second provider submission. Its durable identity is task.id.
+            await render_mock(task, reference)
+            path = asset_path(task.id)
+            if cfg.test_asset_result != "valid":
+                path.write_bytes(b"" if cfg.test_asset_result == "empty" else b"damaged mp4")
+            shutil.copyfile(path, upstream_asset(task.id))
+            await asyncio.to_thread(settle, task.id, "ready")
+    except (OSError, ValueError, RuntimeError, TimeoutError):
+        log.exception("Video result requires reconciliation for %s", task.id)
+        settle(task.id, "uncertain", "暂时无法确认生成结果，正在核对原任务")
 
 
 async def run_worker() -> None:

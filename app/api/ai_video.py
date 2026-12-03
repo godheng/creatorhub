@@ -23,6 +23,7 @@ class GenerationIn(BaseModel):
     optimization_id: str
     prompt: str = Field(min_length=1, max_length=8000)
     quote_points: int = Field(gt=0)
+    retry_id: str = ""
 
     @field_validator("prompt")
     @classmethod
@@ -65,11 +66,16 @@ def _job(session, task_id: str, owner: str) -> VideoGeneration:
 
 
 def _summary(row: VideoGeneration, published: VideoPublication | None = None) -> dict:
+    with get_session() as session:
+        settled = session.get(VideoLedgerEntry, row.id + ":settled")
+        refund = session.get(VideoLedgerEntry, row.id + ":refund")
+        billing = "refunded" if refund else settled.kind if settled else "frozen"
     return {
         "id": row.id, "title": row.title, "mode": row.mode, "platform": row.platform,
-        "points": row.points, "status": row.status, "error": row.error,
+        "points": row.points, "status": row.status, "error": row.error, "billing": billing,
         "created_at": row.created_at.isoformat() + "Z",
         "publication": _publication(published) if published else None,
+        "updated_at": row.updated_at.isoformat() + "Z",
         "preview_url": f"/api/ai-video/jobs/{row.id}/preview" if row.status == "ready" else "",
     }
 
@@ -190,6 +196,16 @@ def generate(body: GenerationIn, request: Request):
             opt = session.get(VideoOptimization, body.optimization_id)
             if not opt or opt.owner != owner or opt.platform != body.platform:
                 raise HTTPException(404, "请先在当前平台提交描述或素材")
+            if body.retry_id:
+                original = _job(session, body.retry_id, owner)
+                if original.status not in ("failed", "unavailable") or original.optimization_id != opt.id:
+                    raise HTTPException(409, "请先核对原任务结果，再重新生成")
+            active = session.exec(select(VideoGeneration).where(
+                VideoGeneration.owner == owner, VideoGeneration.optimization_id == opt.id,
+                VideoGeneration.status.in_(video.GEN_ACTIVE),
+            )).first()
+            if active:
+                raise HTTPException(409, "原任务仍在处理中，请先核对生成记录")
             video.ensure_test_wallet(session, owner, cfg)
             available, _ = video.wallet(session, owner)
             if available < cfg.quote_points:
@@ -215,8 +231,10 @@ def preview(task_id: str):
     with get_session() as session:
         task = _job(session, task_id, owner)
         path = video.asset_path(task.id)
-        if task.status != "ready" or not path.is_file():
+        if task.status != "ready":
             raise HTTPException(404, "成片尚不可用")
+    if not video.inspect_ready(task_id):
+        raise HTTPException(409, "成片正在复查，请稍后重试播放")
     return FileResponse(path, media_type="video/mp4", headers={
         "Cache-Control": "private, no-store", "Content-Disposition": "inline",
     })
@@ -255,6 +273,15 @@ def publish(task_id: str, body: PublicationIn, request: Request):
     _require_key(request)
     cfg = video.settings()
     owner = _owner(cfg)
+    account = video.test_publish_account(cfg, body.platform)
+    if not account or body.account_id != account.id:
+        raise HTTPException(403, "当前平台或账号尚未开通一键发布，或授权已失效")
+    with get_session() as session:
+        task = _job(session, task_id, owner)
+        if task.platform != body.platform:
+            raise HTTPException(409, "请选择当前平台的成片")
+    if not video.inspect_ready(task_id):
+        raise HTTPException(409, "成片尚不可发布，请先核对生成记录")
     with get_session() as session:
         video.write_lock(session)
 
@@ -283,3 +310,39 @@ def publish(task_id: str, body: PublicationIn, request: Request):
         receipt, _ = submit_once(session, request=request, scope=f"ai-video-publish:{owner}:{task_id}",
                                  body=body, create=create)
         return receipt
+
+
+@router.post("/jobs/{task_id}/recheck")
+def recheck(task_id: str):
+    owner = _owner(video.settings())
+    with get_session() as session:
+        _job(session, task_id, owner)
+    video.inspect_ready(task_id)
+    with get_session() as session:
+        return _summary(_job(session, task_id, owner))
+
+
+@router.get("/jobs/{task_id}/inputs")
+def generation_inputs(task_id: str):
+    owner = _owner(video.settings())
+    with get_session() as session:
+        task = _job(session, task_id, owner)
+        if task.status not in ("failed", "unavailable"):
+            raise HTTPException(409, "请先核对任务结果")
+        opt = session.get(VideoOptimization, task.optimization_id)
+        if not opt or opt.owner != owner:
+            raise HTTPException(404, "原任务素材不存在")
+        return {"optimization_id": opt.id, "mode": task.mode, "description": opt.description,
+                "prompt": task.prompt, "reference_url": f"/api/ai-video/jobs/{task.id}/reference" if opt.reference else ""}
+
+
+@router.get("/jobs/{task_id}/reference")
+def generation_reference(task_id: str):
+    from fastapi.responses import Response
+    owner = _owner(video.settings())
+    with get_session() as session:
+        task = _job(session, task_id, owner)
+        opt = session.get(VideoOptimization, task.optimization_id)
+        if not opt or opt.owner != owner or not opt.reference:
+            raise HTTPException(404, "参考图不存在")
+        return Response(opt.reference, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

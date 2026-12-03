@@ -37,6 +37,18 @@ ai_video:
 
 ## 本地验收
 
+成片结算前会用内置 FFmpeg 完整解码并检查 MP4、H.264、720 × 1280 和 5 秒规格。重启恢复使用同一校验入口。成片异常时先进入结果确认中，后台按原任务编号取回原始成片。已扣积分的成片在确认无法恢复后只返还一次，流水显示「返还」。
+
+模拟供应商会在私有资产目录保留同任务的 `.upstream.mp4` 原始输出供恢复。可通过以下配置复现故障：
+
+- `test_asset_result: empty` 或 `corrupt` 模拟空文件和非空损坏成片。默认 `valid`。
+- `test_recovery_result: uncertain` 保持核对状态，`available` 尝试取回原始输出，`unavailable` 确认无法恢复。默认 `available`。
+- `test_generation_result: rejected` 模拟素材或提示词被拒绝，`failed` 模拟上游终态失败，`uncertain` 模拟超时或未收到明确结果。改为 `success` 或 `failed` 可核对同一任务的最终结果。
+
+在已生成后破坏本地成片，点击「重试播放」可触发服务端复查。浏览器错误反馈不会直接返还积分。生成失败和成片不可用记录提供「重新生成」，恢复原描述、参考图及最终编辑的提示词，确认当前报价后创建新任务。
+
+真实供应商仍需实现原任务状态查询、原始成片重新获取和回调验签，并验证其失败码、超时和成片过期语义。
+
 ```sh
 npm run build:ui
 python -m pytest -q tests

@@ -12,12 +12,12 @@ import uvicorn
 
 from app.main import app
 from app.services import ai_video as video
-from test_ai_video import env, image_bytes
+from test_ai_video import env, image_bytes, snapshot
 
 
 @pytest.mark.asyncio
 async def test_ai_video_desktop(env, tmp_path):
-    _, _, template, _, _ = env
+    client, configure, template, _, _ = env
     output = Path("artifacts/ai-video-acceptance")
     output.mkdir(parents=True, exist_ok=True)
     first_result = asyncio.Event()
@@ -174,6 +174,47 @@ async def test_ai_video_desktop(env, tmp_path):
             await expect(page.locator("#av-record-rows tr")).to_have_count(2)
             await page.locator("#av-ledger-open").click()
             await expect(page.locator("#av-ledger-rows")).to_contain_text("消耗")
+            await page.locator("#av-ledger-dialog").get_by_role("button", name="关闭").click()
+            # Failure, original final prompt restoration and explicit regeneration.
+            await page.get_by_role("tab", name="生成视频", exact=True).click()
+            configure(test_generation_result="rejected")
+            await page.locator("#av-description").fill("失败后保留的图生描述")
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-opt-state")).to_have_text("● 已优化")
+            final_prompt = "  用户编辑后的最终提示词，保留空格\n"
+            await page.locator("#av-prompt").fill(final_prompt)
+            await page.locator("#av-generate").click()
+            await expect(page.locator("#av-recent-rows tr").first).to_contain_text("生成失败", timeout=20000)
+            await expect(page.locator("#av-empty-preview")).to_contain_text("修改参考图片或提示词")
+            await expect(page.locator("#av-publish-open")).to_be_disabled()
+            before_retry = len((await snapshot(client))["jobs"])
+            configure(quote_points=7, test_generation_result="success")
+            await page.locator("#av-recent-rows tr").first.get_by_role("button", name="重新生成").click()
+            await expect(page.locator("#av-prompt")).to_have_value(final_prompt)
+            await expect(page.locator("#av-description")).to_have_value("失败后保留的图生描述")
+            await expect(page.locator("#av-crop")).to_be_visible()
+            await expect(page.locator("#av-quote")).to_have_text("7 积分")
+            assert len((await snapshot(client))["jobs"]) == before_retry
+            await expect(page.locator("#av-generate")).to_have_text("确认重新生成")
+            await page.locator("#av-generate").click()
+            await expect(page.locator("#av-recent-rows tr").first).to_contain_text("已生成", timeout=20000)
+            await page.wait_for_function("document.querySelector('#av-video').readyState >= 2")
+            current = (await snapshot(client))["jobs"][0]["id"]
+            video.asset_path(current).write_bytes(b"broken after settlement")
+            configure(test_recovery_result="unavailable")
+            await page.locator("#av-video").dispatch_event("error")
+            await expect(page.locator("#av-retry-play")).to_be_visible()
+            await expect(page.locator("#av-publish-open")).to_be_disabled()
+            await page.locator("#av-retry-play").click()
+            await expect(page.locator("#av-recent-rows tr").first).to_contain_text("成片不可用", timeout=20000)
+            await expect(page.locator("#av-recent-rows tr").first).to_contain_text("已返还 7")
+            await expect(page.locator("#av-player")).to_be_hidden()
+            await expect(page.locator("#av-publish-open")).to_be_disabled()
+            await expect(page.locator("#av-retry-play")).to_be_hidden()
+            await page.evaluate("window.scrollTo(0, 0)")
+            await page.screenshot(path=output / "04-成片不可用和积分返还.png", full_page=True)
+            await page.locator("#av-ledger-open").click()
+            await expect(page.locator("#av-ledger-rows")).to_contain_text("返还")
             await page.locator("#av-ledger-dialog").get_by_role("button", name="关闭").click()
             await page.locator('.navitem[data-tab="accounts"]').click()
             await expect(page.locator("#page-title")).to_have_text("账号矩阵")

@@ -1,17 +1,19 @@
 const AI_VIDEO_MODES = { text_to_video: "文生视频", image_to_video: "图生视频" };
-const AI_VIDEO_JOB_LABEL = { queued: "排队中", generating: "生成中", ready: "已生成", failed: "失败", uncertain: "结果确认中" };
-const AI_VIDEO_PILL = { queued: "pending", generating: "downloading", ready: "done", failed: "failed", uncertain: "downloading" };
-const AI_VIDEO_LEDGER = { credit: "测试入账", freeze: "冻结", consume: "消耗", release: "解冻" };
+const AI_VIDEO_JOB_LABEL = { queued: "排队中", generating: "生成中", ready: "已生成", failed: "生成失败", unavailable: "成片不可用", uncertain: "结果确认中" };
+const AI_VIDEO_PILL = { queued: "pending", generating: "downloading", ready: "done", failed: "failed", unavailable: "failed", uncertain: "downloading" };
+const AI_VIDEO_LEDGER = { credit: "测试入账", freeze: "冻结", consume: "消耗", release: "解冻", refund: "返还" };
 
 const AiVideo = (() => {
   const base = "/api/ai-video";
   const drafts = new Map();
   let platform = "", data = null, selected = "", loadSerial = 0, assetRequest = 0;
+  const playbackErrors = new Set();
+  let rechecking = false;
   let pendingGeneration = false, pendingPublication = false, publication = null;
   const active = () => CURRENT_TAB === "ai-video" && !GLOBAL_MODE;
   const input = () => {
     if (!drafts.has(platform)) drafts.set(platform, {
-      mode: "text_to_video", description: "", prompt: "", file: null, url: "", optimization: "",
+      mode: "text_to_video", description: "", prompt: "", file: null, url: "", optimization: "", retryId: "",
       inputSerial: 0, editSerial: 0, optimizeSerial: 0, optimizing: false, optState: "", message: "",
     });
     return drafts.get(platform);
@@ -36,6 +38,7 @@ const AiVideo = (() => {
     $("av-prompt").value = draft.prompt;
     $("av-optimize").disabled = !data?.enabled;
     $("av-generate").disabled = !data?.generation_available || !draft.optimization || !draft.prompt.trim() || pendingGeneration;
+    text("av-generate", draft.retryId ? "确认重新生成" : "生成视频");
     const crop = $("av-crop");
     if (draft.url) {
       if (crop.getAttribute("src") !== draft.url) crop.src = draft.url;
@@ -47,10 +50,10 @@ const AiVideo = (() => {
 
   function renderJobs(rows, id) {
     setHtmlIfChanged($(id), rows.map(row => {
-      const amount = row.status === "ready" ? "已扣 " : row.status === "failed" ? "已解冻 " : "冻结 ";
+      const amount = { consume: "已扣 ", release: "已解冻 ", refunded: "已返还 ", frozen: "冻结 " }[row.billing] || "冻结 ";
       return `<tr><td><b>${esc(row.title)}</b></td><td>${AI_VIDEO_MODES[row.mode]}</td>
-        <td><span class="pill ${AI_VIDEO_PILL[row.status]}">${AI_VIDEO_JOB_LABEL[row.status]}</span></td>
-        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button></td></tr>`;
+        <td><span class="pill ${AI_VIDEO_PILL[row.status]}">${AI_VIDEO_JOB_LABEL[row.status]}</span><div class="mut">${esc(row.error)}</div></td>
+        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button>${["failed", "unavailable"].includes(row.status) ? `<button type="button" class="ghost sm" data-av-regenerate="${esc(row.id)}">重新生成</button>` : ""}</td></tr>`;
     }).join("") || '<tr><td colspan="5" class="mut av-empty">暂无生成记录</td></tr>');
   }
 
@@ -73,9 +76,11 @@ const AiVideo = (() => {
     const ready = Boolean(row?.preview_url);
     $("av-empty-preview").hidden = ready;
     $("av-player").hidden = !ready;
-    $("av-publish-open").disabled = !ready;
+    $("av-publish-open").disabled = !ready || playbackErrors.has(row?.id);
+    $("av-retry-play").hidden = !(row && (row.status === "uncertain" || row.status === "ready" && playbackErrors.has(row.id)));
+    $("av-retry-play").disabled = rechecking;
     text("av-publish-label", publication?.status === "failed" ? "重试发布" : publication ? "查看发布" : "一键发布");
-    const player = $("av-video");
+      const player = $("av-video");
     if (ready && player.getAttribute("src") !== row.preview_url) {
       player.src = row.preview_url;
     } else if (!ready && player.hasAttribute("src")) {
@@ -122,6 +127,7 @@ const AiVideo = (() => {
   function changeSource(draft) {
     draft.inputSerial++;
     draft.optimization = "";
+    draft.retryId = "";
     draft.optState = "";
     draft.optimizing = false;
   }
@@ -219,7 +225,7 @@ const AiVideo = (() => {
     showForm();
     try {
       const result = await jsonPost("/jobs", {
-        platform: pf, optimization_id: draft.optimization, prompt: draft.prompt, quote_points: data.quote_points,
+        platform: pf, optimization_id: draft.optimization, prompt: draft.prompt, quote_points: data.quote_points, retry_id: draft.retryId,
       });
       if (platform === pf) selected = result.id;
       draft.message = "已加入生成队列。";
@@ -245,14 +251,61 @@ const AiVideo = (() => {
     $(id).onclick = event => {
       const button = event.target.closest("[data-av-job]");
       if (button) openJob(button.dataset.avJob);
+      const retry = event.target.closest("[data-av-regenerate]");
+      if (retry) restoreInputs(retry.dataset.avRegenerate).catch(err => message(err.message));
     };
+  }
+
+  async function restoreInputs(id) {
+    const pf = platform, draft = input(), serial = ++draft.inputSerial;
+    const original = await api(base + "/jobs/" + id + "/inputs");
+    let file = null;
+    if (original.reference_url) {
+      const response = await apiFetch(original.reference_url);
+      if (!response.ok) throw new Error("原参考图读取失败，请重试");
+      file = new File([await response.blob()], "原任务参考图.jpg", { type: "image/jpeg" });
+    }
+    if (platform !== pf || draft.inputSerial !== serial) return;
+    if (draft.url) URL.revokeObjectURL(draft.url);
+    Object.assign(draft, { mode: original.mode, description: original.description,
+      prompt: original.prompt, optimization: original.optimization_id, retryId: id,
+      file, url: file ? URL.createObjectURL(file) : "", optimizing: false,
+      optState: "已恢复原任务输入", message: "请核对输入和当前报价，点击确认重新生成后创建新任务。" });
+    draft.editSerial++;
+    await refresh();
+    openJob(id);
+  }
+
+  async function recheckPlayback() {
+    const row = job(), pf = platform;
+    if (!row || rechecking) return;
+    rechecking = true;
+    render();
+    try {
+      const result = await api(base + "/jobs/" + row.id + "/recheck", { method: "POST" });
+      if (platform !== pf || selected !== row.id) return;
+      if (result.status === "ready") {
+        playbackErrors.delete(row.id);
+        player.load();
+      }
+      message(result.status === "ready" ? "成片复查通过，请重试播放。" : "");
+      await refresh();
+    } catch (err) { if (platform === pf) message(err.message); }
+    finally { rechecking = false; if (active()) render(); }
   }
 
   const player = $("av-video"), play = $("av-play");
   $("av-stage").addEventListener("contextmenu", event => event.preventDefault());
+  $("av-retry-play").onclick = recheckPlayback;
+  player.onerror = () => {
+    if (!job()?.preview_url) return;
+    playbackErrors.add(selected);
+    message("播放失败，请重试播放。服务端将复查原任务成片。");
+    render();
+  };
   play.onclick = async () => {
     if (!player.paused) return player.pause();
-    try { await player.play(); } catch (_) { message("暂时无法播放，请稍后重试"); }
+    try { await player.play(); } catch (_) { playbackErrors.add(selected); message("播放失败，请重试播放。"); render(); }
   };
   const showPlay = () => {
     play.setAttribute("aria-label", player.paused ? "播放" : "暂停");

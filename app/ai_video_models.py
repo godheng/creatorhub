@@ -38,6 +38,7 @@ class VideoGeneration(SQLModel, table=True):
     points: int
     status: str = Field(default="queued", index=True)
     error: str = ""
+    upstream_status: str = ""
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
