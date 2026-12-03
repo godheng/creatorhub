@@ -38,6 +38,7 @@ const AiVideo = (() => {
     $("av-prompt").value = draft.prompt;
     $("av-optimize").disabled = !data?.enabled;
     $("av-generate").disabled = !data?.generation_available || !draft.optimization || !draft.prompt.trim() || pendingGeneration;
+    $("av-new").disabled = pendingGeneration;
     text("av-generate", draft.retryId ? "确认重新生成" : "生成视频");
     const crop = $("av-crop");
     if (draft.url) {
@@ -128,7 +129,6 @@ const AiVideo = (() => {
   function changeSource(draft) {
     draft.inputSerial++;
     draft.optimization = "";
-    draft.retryId = "";
     draft.optState = "";
     draft.optimizing = false;
   }
@@ -144,6 +144,14 @@ const AiVideo = (() => {
 
   $("av-mode-text").onclick = () => setMode("text_to_video");
   $("av-mode-image").onclick = () => setMode("image_to_video");
+  $("av-new").onclick = () => {
+    const draft = input();
+    changeSource(draft);
+    if (draft.url) URL.revokeObjectURL(draft.url);
+    drafts.delete(platform);
+    $("av-image").value = "";
+    showForm();
+  };
   $("av-description").oninput = event => {
     const draft = input();
     draft.description = event.target.value;
@@ -229,6 +237,7 @@ const AiVideo = (() => {
         platform: pf, optimization_id: draft.optimization, prompt: draft.prompt, quote_points: data.quote_points, retry_id: draft.retryId,
       });
       if (platform === pf) selected = result.id;
+      draft.retryId = "";
       draft.message = "已加入生成队列。";
     } catch (err) {
       draft.message = err.message;

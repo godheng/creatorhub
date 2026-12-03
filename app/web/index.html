@@ -3784,6 +3784,7 @@
   .av-workbench .av-split { display:grid; grid-template-columns:minmax(0,1.22fr) minmax(0,1fr); gap:24px; align-items:stretch; }
   .av-editor { min-width:0; }
   .av-editor-title { border-bottom:1px solid var(--line-soft); padding-bottom:12px; margin:0 0 16px; display:flex; gap:10px; align-items:center; }
+  .av-editor-title h3 { margin:0; display:flex; gap:10px; align-items:center; }
   .av-mode { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px; }
   .av-mode button { justify-content:flex-start; background:var(--surface-2); }
   .av-mode button[aria-pressed="true"], #av-publish-open { color:var(--acc); border-color:var(--acc-ring); background:var(--acc-soft); }
@@ -7169,7 +7170,7 @@
     <div class="card av-workbench" data-section="generate">
       <div class="av-split">
         <div class="av-editor">
-          <h3 class="av-editor-title"><span class="av-icon" aria-hidden="true"><svg><use href="#i-sparkles"/></svg></span>生成新视频</h3>
+          <div class="av-line av-editor-title"><h3><span class="av-icon" aria-hidden="true"><svg><use href="#i-sparkles"/></svg></span>生成新视频</h3><button type="button" class="ghost sm" id="av-new">新建视频</button></div>
           <div class="av-mode" role="group" aria-label="生成方式">
             <button type="button" class="ghost" id="av-mode-text" aria-pressed="true"><svg aria-hidden="true"><use href="#i-edit"/></svg>文生视频</button>
             <button type="button" class="ghost" id="av-mode-image" aria-pressed="false"><svg aria-hidden="true"><use href="#i-image"/></svg>图生视频</button>
