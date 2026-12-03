@@ -191,6 +191,7 @@ const api = async (path, opts) => {
         const error = new Error(apiErrorMessage(body.detail, r.status));
         error.status = r.status;
         error.detail = body.detail;
+        error.code = r.headers.get("X-AI-Video-Error-Code");
         throw error;
       }
       return await r.json();

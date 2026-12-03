@@ -320,7 +320,8 @@ class VideoService:
         if active:
             raise HTTPException(409, "原任务仍在处理中，请先核对生成记录")
         if self.balance(db, owner)["available"] < price:
-            raise HTTPException(409, "AI 视频积分不足")
+            raise HTTPException(409, "AI 视频积分不足",
+                                headers={"X-AI-Video-Error-Code": "insufficient_points"})
         task_id = secrets.token_hex(16)
         now = self.store.clock()
         title = (body.description.strip() or body.prompt.strip()).splitlines()[0][:30]

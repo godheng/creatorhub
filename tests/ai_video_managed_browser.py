@@ -11,13 +11,14 @@ import uvicorn
 
 from app.main import app
 from app.services import ai_video_managed as managed
-from test_ai_video import env, image_bytes, snapshot
+from test_ai_video import env, get, image_bytes, snapshot
 from test_ai_video_managed import rig, make_media, reject_create_at_proxy
 
 
 @pytest.mark.asyncio
 async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
     client, *_ = env
+    rig.reverse_initial_credit()
     with rig.store.connect() as db:
         db.execute("DELETE FROM video_license_customers WHERE license_id=?", (rig.lid,))
     rig.asset = await asyncio.to_thread(make_media, tmp_path, 10, "1080x1920", "0")
@@ -69,15 +70,15 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await expect(page.locator("#av-message")).to_contain_text("尚未关联 AI 视频客户")
             await expect(page.locator("#av-balance")).to_have_text("—")
             rig.video.link_license(rig.owner, rig.lid)
-            rig.credit(rig.owner, 35, "browser-refresh-credit")
+            rig.credit(rig.owner, 3, "browser-refresh-credit")
             await page.get_by_role("button", name="刷新当前页面", exact=True).click()
-            await expect(page.locator("#av-balance")).to_have_text("235 积分")
+            await expect(page.locator("#av-balance")).to_have_text("3 积分")
             await expect(page.locator("#av-ledger-open")).to_be_enabled()
-            rig.credit(rig.owner, 5, "browser-focus-credit")
+            rig.credit(rig.owner, 2, "browser-focus-credit")
             await page.evaluate("window.dispatchEvent(new Event('focus'))")
-            await expect(page.locator("#av-balance")).to_have_text("240 积分")
+            await expect(page.locator("#av-balance")).to_have_text("5 积分")
             await page.reload()
-            await expect(page.locator("#av-balance")).to_have_text("240 积分")
+            await expect(page.locator("#av-balance")).to_have_text("5 积分")
             await expect(page.locator("#av-quote")).to_have_text("7 积分")
             await expect(page.locator("#av-duration")).to_have_value("5")
             await page.locator("#av-duration").select_option("15")
@@ -108,10 +109,65 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
                 assert len(attempts) == 1
                 assert (await snapshot(client))["frozen"] == 0
             await page.locator("#av-prompt").fill("最终的提示词")
-            async with page.expect_response(lambda response: urlsplit(response.url).path == "/api/ai-video/jobs") as submitted:
+            create_url = "**/api/ai-video/jobs"
+            creates = rig.use_http_bridge(monkeypatch)
+
+            async def different_conflict(route):
+                await route.fulfill(status=409, json={"detail": "原提交仍在核对，请先查看生成记录"})
+
+            await page.route(create_url, different_conflict, times=1)
+            async with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ai-video/jobs") as conflict:
                 await page.locator("#av-generate").click()
-            task = (await (await submitted.value).json())["id"]
+            conflict_key = await (await conflict.value).request.header_value("idempotency-key")
+            await expect(page.locator("#av-message")).to_contain_text("原提交仍在核对")
+
+            async with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ai-video/jobs") as denied:
+                await page.locator("#av-generate").click()
+            rejection = await denied.value
+            assert rejection.status == 409 and rejection.headers["x-ai-video-error-code"] == "insufficient_points"
+            rejected_key = await rejection.request.header_value("idempotency-key")
+            assert rejected_key == conflict_key
+            await expect(page.locator("#av-message")).to_have_text("AI 视频积分不足")
+            await expect(page.locator("#av-description")).to_have_value("第一条")
+            await expect(page.locator("#av-prompt")).to_have_value("最终的提示词")
+            await expect(page.locator("#av-crop")).to_be_visible()
+            assert not await page.evaluate("key => Object.values(sessionStorage).includes(key)", rejected_key)
+            state = await snapshot(client)
+            assert not state["jobs"] and state["frozen"] == 0
+            rig.credit(rig.owner, 35, "browser-retry-top-up")
+            await page.evaluate("window.dispatchEvent(new Event('focus'))")
+            await expect(page.locator("#av-balance")).to_have_text("40 积分")
+            assert len(creates) == 1
+
+            # Let the desktop accept the new key, then lose its response to the browser.
+            async def lose_response(route):
+                await route.fetch()
+                await route.abort("connectionreset")
+
+            await page.route(create_url, lose_response, times=1)
+            async with page.expect_event("requestfailed", lambda r: urlsplit(r.url).path == "/api/ai-video/jobs") as lost:
+                await page.locator("#av-generate").click()
+            retry_request = await lost.value
+            retry_key = await retry_request.header_value("idempotency-key")
+            assert retry_key != rejected_key
+            assert retry_request.post_data_json == rejection.request.post_data_json
+            assert await page.evaluate("key => Object.values(sessionStorage).includes(key)", retry_key)
+
+            async with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ai-video/jobs") as submitted:
+                await page.locator("#av-generate").click()
+            receipt = await submitted.value
+            assert await receipt.request.header_value("idempotency-key") == retry_key
+            result = await receipt.json()
+            assert result["replayed"]
+            task = result["id"]
+            assert [key for key, _ in creates] == [rejected_key, retry_key]
+            state = await snapshot(client)
+            assert [job["id"] for job in state["jobs"]] == [task]
+            assert (state["available"], state["frozen"]) == (28, 12)
+            ledger = await get(client, "/ledger")
+            assert [entry["task_id"] for entry in ledger if entry["kind"] == "freeze"] == [task]
             rig.poll()
+            assert len(rig.sim.jobs) == 1
             await asyncio.to_thread(managed.step)
             await expect(page.locator("#av-local-status")).to_have_text("已保存到本机", timeout=25000)
             await expect(page.locator("#av-preview-spec")).to_contain_text("10 秒")

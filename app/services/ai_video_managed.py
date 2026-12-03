@@ -24,6 +24,9 @@ from app.settings import get_setting
 
 log = logging.getLogger(__name__)
 PREFIX = "/v1/ai-video"
+INSUFFICIENT_POINTS = "AI 视频积分不足"
+ERROR_CODE_HEADER = "X-AI-Video-Error-Code"
+INSUFFICIENT_POINTS_CODE = "insufficient_points"
 POLL_LIMIT = 50
 SPEC = {"width": 1080, "height": 1920, "ratio": "9:16", "resolution": "1080P", "format": "mp4",
         "duration": 5, "durations": [5, 10, 15]}
@@ -72,6 +75,10 @@ def cloud(path, *, method="GET", body=None, key=None, identity=None):
         raise HTTPException(503, "AI 视频服务暂不可用，恢复后继续") from exc
     if not response.is_success:
         detail = data.get("detail") if isinstance(data, dict) else None
+        if method == "POST" and path == "/jobs" and response.status_code == 409 and (
+            response.headers.get(ERROR_CODE_HEADER) == INSUFFICIENT_POINTS_CODE or detail == INSUFFICIENT_POINTS
+        ):
+            raise HTTPException(409, INSUFFICIENT_POINTS, headers={ERROR_CODE_HEADER: INSUFFICIENT_POINTS_CODE})
         raise HTTPException(response.status_code if 400 <= response.status_code <= 599 else 503,
                             detail if isinstance(detail, str) else "AI 视频服务暂无法处理此次请求")
     return data
@@ -134,6 +141,8 @@ def post_outbox(key, owner, body, identity):
         if row.receipt_id:
             return {"id": row.receipt_id, "replayed": True}
         if row.error:
+            if row.error_status == 409 and row.error == INSUFFICIENT_POINTS:
+                raise HTTPException(409, row.error, headers={ERROR_CODE_HEADER: INSUFFICIENT_POINTS_CODE})
             raise HTTPException(row.error_status, row.error)
         try:
             receipt = cloud("/jobs", method="POST", body=body, key=key, identity=identity)

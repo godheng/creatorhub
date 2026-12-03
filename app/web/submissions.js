@@ -39,7 +39,9 @@
           clear();
           return result;
         } catch (e) {
-          if ([400, 404, 410, 413, 422].includes(e.status)) clear();
+          const insufficientPoints = path === "/api/ai-video/jobs" && e.status === 409 &&
+            e.code === "insufficient_points";
+          if (insufficientPoints || [400, 404, 410, 413, 422].includes(e.status)) clear();
           throw e;
         }
       })();

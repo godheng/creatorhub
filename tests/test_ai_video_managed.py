@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException
@@ -20,7 +21,7 @@ from app.settings import set_setting
 from license_service import compshare
 from license_service.admin import create_admin_app
 from license_service.core import Store, create_app
-from license_service.video import VideoService
+from license_service.video import Adjustment, VideoService
 from test_ai_video import env, get, headers, optimize, snapshot
 
 PRICES = {5: 7, 10: 12, 15: 16}
@@ -119,9 +120,31 @@ class Rig:
                     "credential": identity["Authorization"].split()[1]}))
 
     def credit(self, owner, points, request):
-        from license_service.video import Adjustment
         return self.video.adjustment(owner, Adjustment(points=points, request_id=request,
                                                         reason="QA fixture", operator="tester"))
+
+    def reverse_initial_credit(self):
+        return self.video.adjustment(self.owner, Adjustment(
+            request_id="reverse-initial-credit", reverse_id=self.owner + ":manual:test-top-up-original",
+            reason="QA fixture", operator="tester",
+        ))
+
+    def use_http_bridge(self, monkeypatch, *, legacy=False):
+        creates = []
+
+        def request(method, url, *, json, headers, **kwargs):
+            if url.startswith(compshare.HOST):
+                return self.sim.request(method, url, json=json, headers=headers, **kwargs)
+            response = self.public.request(method, url, json=json, headers=headers)
+            if method == "POST" and urlsplit(url).path == "/v1/ai-video/jobs":
+                creates.append((headers["Idempotency-Key"], response))
+                if legacy:
+                    response.headers.pop("X-AI-Video-Error-Code", None)
+            return response
+
+        monkeypatch.setattr(managed, "cloud", DESKTOP_CLOUD)
+        monkeypatch.setattr(managed.httpx, "request", request)
+        return creates
 
     def download(self, url, target):
         assert url == self.sim.address
@@ -171,8 +194,6 @@ async def create_job(client, duration, *, number=1, image=False, price=None, opt
 
 
 def reject_create_at_proxy(rig, monkeypatch, body, content_type):
-    from urllib.parse import urlsplit
-
     calls = []
 
     def request(method, url, *, json, headers, **kwargs):
@@ -210,6 +231,49 @@ async def test_proxy_413_stops_outbox_retries(env, rig, monkeypatch, body, conte
     state = await snapshot(client)
     assert not state["submission_pending"] and not state["jobs"]
     assert (state["available"], state["frozen"]) == (200, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["current", "legacy-cloud", "legacy-outbox"])
+async def test_insufficient_points_rejection_can_be_resubmitted_after_credit(env, rig, monkeypatch, source):
+    client, *_ = env
+    rig.reverse_initial_credit()
+    opt = (await optimize(client)).json()["id"]
+    code_header = "X-AI-Video-Error-Code"
+    if source != "legacy-outbox":
+        creates = rig.use_http_bridge(monkeypatch, legacy=source == "legacy-cloud")
+    first = await create_job(client, 5, opt=opt)
+    assert first.status_code == 409 and first.json() == {"detail": "AI 视频积分不足"}
+    if source == "legacy-outbox":
+        assert code_header not in first.headers
+        creates = rig.use_http_bridge(monkeypatch)
+    else:
+        assert first.headers[code_header] == "insufficient_points"
+        assert len(creates) == 1
+        assert creates[0][1].headers.get(code_header) == (
+            "insufficient_points" if source == "current" else None
+        )
+    state = await snapshot(client)
+    assert (state["available"], state["frozen"]) == (0, 0)
+    assert not state["jobs"] and not state["submission_pending"]
+    assert not [entry for entry in await get(client, "/ledger") if entry["kind"] == "freeze"]
+    assert not rig.sim.requests
+
+    rig.credit(rig.owner, 10, "test-retry-top-up")
+    call_count = len(creates)
+    cached = await create_job(client, 5, opt=opt)
+    assert cached.status_code == 409 and cached.json() == first.json()
+    assert cached.headers[code_header] == "insufficient_points"
+    assert len(creates) == call_count
+    retry = await create_job(client, 5, opt=opt, number=2)
+    assert retry.status_code == 202
+    task = retry.json()["id"]
+    state = await snapshot(client)
+    assert (state["available"], state["frozen"]) == (3, 7)
+    assert [job["id"] for job in state["jobs"]] == [task]
+    assert len([entry for entry in await get(client, "/ledger") if entry["kind"] == "freeze"]) == 1
+    rig.poll(count=1)
+    assert len(rig.sim.jobs) == 1
 
 
 @pytest.mark.asyncio
