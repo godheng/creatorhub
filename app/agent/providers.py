@@ -8,6 +8,7 @@ from __future__ import annotations
 from .. import licensing
 
 import asyncio
+import base64
 import copy
 import json
 from dataclasses import dataclass, field
@@ -65,6 +66,27 @@ class ModelSession:
         self.history = [{"role": "user", "content": prompt}]
         if settings.provider == "openai_compatible":
             self.history.insert(0, {"role": "system", "content": system})
+
+    def attach_user_image(self, jpeg: bytes) -> None:
+        """Attach a JPEG to the current user message using the configured protocol."""
+        data = base64.b64encode(jpeg).decode("ascii")
+        message = self.history[-1]
+        prompt = message["content"]
+        if self.settings.provider == "anthropic":
+            message["content"] = [
+                {"type": "text", "text": prompt},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+            ]
+        elif self.settings.provider == "openai_responses":
+            message["content"] = [
+                {"type": "input_text", "text": prompt},
+                {"type": "input_image", "image_url": "data:image/jpeg;base64," + data},
+            ]
+        else:
+            message["content"] = [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}},
+            ]
 
     def request(self, tools: list[dict]) -> tuple[str, dict, dict]:
         cfg = self.settings

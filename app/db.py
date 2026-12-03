@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import event, func, inspect, select, text
 from sqlmodel import SQLModel, Session, create_engine
 
+from . import ai_video_models  # Register the AI video tables before create_all.
 from .models import (AccountIdReservation, DouyinAccount, ContentRecord,
                      MonitorIdReservation, MonitorTarget, CommentWatch,
                      CommentRecord, CommentWatchIdReservation, DanmakuWatch,

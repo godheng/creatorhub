@@ -3760,6 +3760,70 @@
     overflow:hidden; animation:actDrop .18s var(--ease);
   }
   .activity-drawer[hidden] { display:none!important; }
+
+  /* AI 视频工作台 */
+  .av-panel [hidden], .av-points[hidden] { display:none!important; }
+  .av-points { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .av-points strong, .av-generate strong { color:var(--fg-strong); font-size:18px; }
+  .av-icon { display:inline-grid; place-items:center; width:34px; height:34px; border:1px solid var(--acc-ring); border-radius:9px; background:var(--acc-soft); color:var(--acc); flex:none; }
+  .av-icon svg, .av-panel button svg, .av-spec svg { width:16px; height:16px; flex:none; }
+  .av-panel > .av-workbench.card, .av-panel .wb-tabpanel > div > .av-workbench.card { padding:0; background:none; border:0; box-shadow:none; }
+  .av-split, .av-recent { border:1px solid var(--line); border-radius:16px; background:var(--surface); padding:20px; box-shadow:var(--sh-card); }
+  .av-workbench .av-split { display:grid; grid-template-columns:minmax(0,1.22fr) minmax(0,1fr); gap:24px; align-items:stretch; }
+  .av-editor { min-width:0; }
+  .av-editor-title { border-bottom:1px solid var(--line-soft); padding-bottom:12px; margin:0 0 16px; display:flex; gap:10px; align-items:center; }
+  .av-editor-title h3 { margin:0; display:flex; gap:10px; align-items:center; }
+  .av-mode { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px; }
+  .av-mode button { justify-content:flex-start; background:var(--surface-2); }
+  .av-mode button[aria-pressed="true"], #av-publish-open { color:var(--acc); border-color:var(--acc-ring); background:var(--acc-soft); }
+  .av-editor label, .av-dialog label { display:block; font-weight:650; margin:0 0 7px; }
+  .av-editor textarea, .av-dialog textarea, .av-dialog select { width:100%; display:block; }
+  .av-form-help { margin:6px 0 12px; }
+  .av-line { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .av-opt-state { color:var(--success); font-size:12px; }
+  .av-spec { display:flex; gap:9px; align-items:center; padding:12px; background:var(--surface-2); border-radius:9px; }
+  .av-spec svg { color:var(--info); }
+  .av-generate { border-top:1px solid var(--line-soft); padding-top:14px; margin-top:16px; }
+  .av-message { margin:8px 0 0; }
+  .av-message:empty { display:none; }
+  .av-file { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:10px 12px; border:1px dashed var(--acc-ring); border-radius:9px; background:var(--surface-2); margin-bottom:12px; }
+  .av-file > div { flex:1; min-width:110px; overflow-wrap:anywhere; }
+  .av-file input { max-width:100%; font-size:12px; }
+  .av-file img { width:54px; height:96px; object-fit:cover; border-radius:5px; }
+  .av-preview { min-width:0; display:flex; flex-direction:column; gap:12px; padding:14px; background:var(--surface-2); border:1px solid var(--line); border-radius:14px; }
+  .av-stage { min-height:280px; display:grid; place-items:center; flex:1; border-radius:11px; color:#e2dfe4; background:radial-gradient(ellipse at center,#393035,#211e21 74%); overflow:hidden; padding:18px 10px; text-align:center; }
+  #av-player { width:min(100%,220px); aspect-ratio:9/16; position:relative; background:#201e21; }
+  #av-video { width:100%; height:100%; display:block; object-fit:contain; pointer-events:none; }
+  .av-watermark, .av-time { position:absolute; color:#fff; padding:2px 6px; border-radius:5px; background:#000a; font-size:11px; }
+  .av-watermark { left:7px; top:7px; }
+  .av-time { right:7px; bottom:7px; font-variant-numeric:tabular-nums; }
+  .av-play { position:absolute; z-index:1; inset:0; margin:auto; width:44px; height:44px; padding:0; justify-content:center; border-radius:50%; border:1px solid #fffb; background:#0008; color:#fff; }
+  .av-play.is-playing:not(:hover):not(:focus-visible) { opacity:.25; }
+  .av-preview-footer { margin-top:3px; }
+  .av-recent { margin-top:14px; }
+  .av-recent h3, .av-records h3 { margin:0; }
+  .av-table { overflow-x:auto; margin-top:10px; }
+  .av-table table { width:100%; }
+  .av-table .av-empty { text-align:center; padding:16px; }
+  .av-table .av-link { color:var(--acc); }
+  .av-dialog { color:var(--fg); background:var(--surface); box-shadow:var(--sh-card); border:1px solid var(--line); border-radius:14px; width:min(calc(100% - 32px),590px); padding:0; max-height:calc(100dvh - 32px); }
+  .av-dialog::backdrop { background:rgba(14,13,17,.35); }
+  .av-dialog .av-dialog-header, .av-dialog footer { padding:16px 22px; border-bottom:1px solid var(--line); }
+  .av-dialog .av-dialog-header h2 { margin:0; }
+  .av-dialog footer { border-bottom:0; border-top:1px solid var(--line); }
+  .av-dialog-body { padding:20px 22px; overflow:auto; }
+  .av-dialog-body label { margin-top:16px; }
+  .av-dialog-body .av-spec:not(:first-child), .av-dialog-body select + .mut, #av-publish-records { margin-top:10px; }
+  .av-drawer { position:fixed; inset:0 0 0 auto; width:min(100%,474px); height:100dvh; max-height:none; margin:0; border-radius:0; }
+  .av-drawer form { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100%; }
+  @media(max-width:950px) {
+    .av-workbench .av-split { grid-template-columns:minmax(0,1fr); gap:14px; }
+  }
+  @media(max-width:600px) {
+    .av-split, .av-recent, .av-dialog-body { padding:12px; }
+    .av-line { flex-wrap:wrap; }
+    .av-table th, .av-table td { white-space:nowrap; }
+  }
   @keyframes actDrop { from { opacity:0; transform:translateY(-8px); } to { opacity:1; transform:none; } }
   .activity-drawer-head {
     display:flex; align-items:center; justify-content:space-between; gap:10px;
@@ -3854,3 +3918,5 @@
   .ep-cover-meta { flex:1 1 160px; min-width:0; display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--mut); }
   .ep-cover-meta b { color:var(--fg-strong); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pill.draft { background:color-mix(in srgb,var(--mut) 16%,transparent); color:var(--fg-strong); border:1px solid color-mix(in srgb,var(--mut) 35%,transparent); }
+
+.av-preview-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }

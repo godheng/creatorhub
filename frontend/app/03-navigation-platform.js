@@ -221,6 +221,9 @@ const PAGE_META = {
   publish: {
     title: "内容发布", desc: "支持单账号精细发布或跨平台多账号错峰矩阵群发。"
   },
+  "ai-video": {
+    title: "AI 视频", desc: "从描述或参考图生成视频，预览后发布到自己的社交账号。"
+  },
   queue: {
     title: "任务队列", desc: "统一查看采集、发布、评论、账号动作与下载任务的排队、执行和阻塞状态。"
   },
@@ -237,7 +240,7 @@ const PAGE_META = {
     title: "设置", desc: "管理外观、下载、AI 文案与采集运行配置。"
   },
 };
-const SINGLE_PF_ONLY_TABS = ["monitors", "collections", "comments", "danmaku", "tiktok-tools", "youtube-tools", "autocomment"];
+const SINGLE_PF_ONLY_TABS = ["monitors", "collections", "comments", "danmaku", "tiktok-tools", "youtube-tools", "autocomment", "ai-video"];
 function updatePageContext(name = CURRENT_TAB) {
   const meta = PAGE_META[name] || PAGE_META.overview;
   const showGlobalLabel = GLOBAL_MODE && !SINGLE_PF_ONLY_TABS.includes(name);
@@ -266,9 +269,10 @@ function updatePageContext(name = CURRENT_TAB) {
   if ($("page-title")) $("page-title").textContent = effectiveTitle;
   if ($("page-desc")) $("page-desc").textContent = effectiveDesc;
   if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? "全平台矩阵" : pfName;
-  if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 11 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
+  if ($("page-kicker")) $("page-kicker").textContent = name === "ai-video" ? "运营与分发" : showGlobalLabel ? "跨 11 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
   document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | AiSpaceKit`;
   globalThis.CreatorHubWorkbench?.navigate?.();
+  AiVideo.navigate();
 }
 // 是否支持「发布」面板
 function pfHasPublish(pf) { return ["xhs", "rednote", "kuaishou", "douyin", "shipinhao", "tiktok", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(pf); }
@@ -392,6 +396,7 @@ function applyPlatformUI() {
     document.querySelectorAll(".single-pf-only").forEach(e => e.classList.add("hidden"));
   } else {
     document.querySelectorAll("#nav-sep-collect").forEach(e => e.classList.remove("hidden"));
+    document.querySelector('[data-tab="ai-video"]')?.classList.remove("hidden");
   }
   if ($("nav-publish-label")) $("nav-publish-label").textContent = GLOBAL_MODE ? "矩阵群发" : "内容发布";
   if ($("nav-hub-label")) $("nav-hub-label").textContent = GLOBAL_MODE ? "矩阵数据与私信" : "数据与私信";
@@ -995,7 +1000,7 @@ function switchTab(name, pushHistory = false) {
     window.dispatchEvent(new Event("creatorhub:assistant:open"));
     return;
   }
-  if (!PAGE_META[name]) name = "overview";
+  if (!PAGE_META[name] || (GLOBAL_MODE && name === "ai-video")) name = "overview";
   // 若从全平台入口主动跳转到某个单平台功能（如去添加作品监控），自动退出全平台模式聚焦当前底层平台
   if (GLOBAL_MODE && SINGLE_PF_ONLY_TABS.includes(name)) {
     GLOBAL_MODE = false;

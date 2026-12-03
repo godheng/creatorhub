@@ -38,3 +38,10 @@ def node_module_data(root):
     if not (source / "package.json").is_file():
         raise ValueError("Run npm ci before packaging the shared Node runtime dependencies")
     return source, "node_modules/crypto-js"
+
+
+def ai_video_data(root):
+    return (
+        (root / "video-prompt-templates.example.yaml", "."),
+        (root / "guide/ai-video-phase1.md", "guide"),
+    )

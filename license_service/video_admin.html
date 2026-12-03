@@ -1,0 +1,199 @@
+<section id="video-admin">
+  <h2>AI 视频积分</h2>
+  <p>在客户余额列表中选择「查看 / 充值」，即可打开余额明细。</p>
+  <div class="toolbar"><h3>客户余额</h3><button type="button" id="video-refresh-balances">刷新余额</button></div>
+  <p id="video-customers-status" role="status"></p>
+  <div class="table"><table><thead><tr><th>客户编号</th><th>客户备注</th><th>可用积分</th><th>冻结积分</th><th>操作</th></tr></thead>
+    <tbody id="video-customer-rows"></tbody></table></div>
+  <form id="video-find">
+    <label>客户编号<input id="video-customer-id" placeholder="AV-…" required></label>
+    <button>查找客户</button>
+  </form>
+  <form id="video-create" style="margin-top:16px">
+    <label>新客户备注<input id="video-note" maxlength="500"></label>
+    <button>建立客户记录</button>
+  </form>
+  <p id="video-message" role="status"></p>
+  <div id="video-detail" hidden>
+    <h3 id="video-balance"></h3>
+    <p id="video-licenses"></p>
+    <form id="video-link">
+      <label>授权编号<input id="video-license" required pattern="[0-9a-f]{24}"></label>
+      <button>关联授权</button>
+    </form>
+    <form id="video-adjust" style="margin-top:16px;flex-wrap:wrap">
+      <label>操作人<input id="video-operator" maxlength="100" required></label>
+      <label>积分<input id="video-points" type="number" min="1" max="1000000" step="1" required></label>
+      <label>原因<input id="video-reason" maxlength="500" required></label>
+      <button class="primary">确认充值</button>
+    </form>
+    <h3>积分流水</h3>
+    <div class="table"><table><thead><tr><th>时间</th><th>类型</th><th>积分</th><th>操作人</th><th>原因</th><th>操作</th></tr></thead>
+      <tbody id="video-ledger"></tbody></table></div>
+    <h3>任务核对</h3>
+    <div class="table"><table><thead><tr><th>应用任务</th><th>上游任务</th><th>状态</th><th>上游用量</th><th>操作</th></tr></thead>
+      <tbody id="video-jobs"></tbody></table></div>
+  </div>
+</section>
+<script>
+(() => {
+  const root = $('#video-admin');
+  $('main').prepend(root);
+  const shortcut = document.createElement('a');
+  shortcut.href = '#video-admin';
+  shortcut.textContent = 'AI 视频积分';
+  $('header span').prepend(shortcut, '　');
+  const say = text => { $('#video-message').textContent = text; };
+  const value = id => $(id).value.trim();
+  const encode = encodeURIComponent;
+  const path = owner => '/api/video/customers/' + encode(owner);
+  const storageKey = owner => 'aispace-video-adjust-' + owner;
+  let current = null, loadVersion = 0, adjusting = false;
+  function cells(parent, values) {
+    const row = parent.insertRow();
+    for (const item of values) row.insertCell().textContent = item ?? '—';
+    return row.insertCell();
+  }
+  function action(cell, title, callback) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = title;
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await callback(); } catch (error) { say(error.message); }
+      finally { button.disabled = false; }
+    };
+    cell.append(button);
+  }
+  async function loadCustomers() {
+    const status = $('#video-customers-status');
+    status.textContent = '正在读取客户余额…';
+    try {
+      const customers = await api('/api/video/customers');
+      const list = $('#video-customer-rows');
+      list.replaceChildren();
+      for (const customer of customers) {
+        const cell = cells(list, [customer.customer_id, customer.note || '—', customer.available, customer.frozen]);
+        action(cell, '查看 / 充值', async () => {
+          await load(customer.customer_id);
+          $('#video-detail').scrollIntoView({block: 'start'});
+        });
+      }
+      status.textContent = customers.length ? '' : '暂无客户，请先建立客户记录。';
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+  const kinds = { credit:'人工充值', reversal:'冲正', freeze:'冻结', consume:'消耗', release:'解冻', refund:'返还' };
+  async function load(owner) {
+    const version = ++loadVersion;
+    const data = await api(path(owner));
+    if (version !== loadVersion) return;
+    current = data.customer_id;
+    $('#video-customer-id').value = current;
+    $('#video-detail').hidden = false;
+    $('#video-balance').textContent = current + ' · 可用 ' + data.available + ' 积分 · 冻结 ' + data.frozen + ' 积分';
+    $('#video-licenses').textContent = '关联授权 · ' + (data.licenses.join('、') || '暂无');
+    const pending = JSON.parse(localStorage.getItem(storageKey(current)) || 'null');
+    if (pending && data.ledger.some(item => item.id === current + ':manual:' + pending.request_id)) {
+      localStorage.removeItem(storageKey(current));
+      $('#video-points').value = '';
+      $('#video-reason').value = '';
+    }
+    const ledger = $('#video-ledger'), jobs = $('#video-jobs');
+    ledger.replaceChildren();
+    jobs.replaceChildren();
+    for (const entry of data.ledger) {
+      const cell = cells(ledger, [new Date(entry.created_at).toLocaleString(), kinds[entry.kind],
+        entry.points, entry.actor, entry.reason + (entry.reverses ? ' · 原单 ' + entry.reverses : '')]);
+      if (entry.kind === 'credit' && !data.ledger.some(item => item.reverses === entry.id)) {
+        action(cell, '冲正', async () => {
+          const operator = value('#video-operator');
+          if (!operator) return say('请先填写操作人');
+          const reason = prompt('填写冲正原因');
+          if (reason?.trim() && confirm('确认冲正 ' + entry.points + ' 积分？')) {
+            await adjust(data.customer_id, { operator, reason: reason.trim(), reverse_id: entry.id });
+          }
+        });
+      }
+    }
+    for (const job of data.jobs) {
+      const cell = cells(jobs, [job.id, job.upstream_id || job.upstream_key,
+        [job.status, job.upstream_status, job.error, job.delivery_problem].filter(Boolean).join(' · '), job.usage]);
+      if (job.status === 'uncertain' && !job.upstream_id) action(cell, '关联原上游任务', async () => {
+        const upstream = prompt('输入在优云后台确认的原任务编号');
+        if (upstream?.trim()) await review(data.customer_id, job.id, upstream.trim());
+      });
+      if (['review', 'delivery'].includes(job.status) ||
+          job.status === 'ready' && job.delivery_problem) {
+        action(cell, '确认无法取回', () => review(data.customer_id, job.id, ''));
+      }
+    }
+  }
+  async function review(owner, id, upstream) {
+    const operator = value('#video-operator');
+    if (!operator) return say('请先填写操作人');
+    const reason = prompt('填写核对依据和原因');
+    if (!reason?.trim() || !confirm(upstream ? '确认关联此原上游任务？' : '确认原任务无法取回并退回积分？')) return;
+    await api(path(owner) + '/jobs/' + encode(id) + '/review', {operator, reason: reason.trim(), upstream_id: upstream});
+    await load(owner);
+    await loadCustomers();
+    say('已记录核对结果');
+  }
+  async function adjust(owner, body) {
+    if (adjusting) return;
+    const storage = storageKey(owner);
+    const payload = JSON.stringify(body);
+    let pending = JSON.parse(localStorage.getItem(storage) || 'null');
+    if (pending && pending.payload !== payload) {
+      say('此客户有未核对的操作，请使用原操作人、积分与原因重试');
+      return;
+    }
+    pending ||= {payload, request_id: crypto.randomUUID()};
+    localStorage.setItem(storage, JSON.stringify(pending));
+    adjusting = true;
+    try {
+      await api(path(owner) + '/adjustments', {...body, request_id: pending.request_id});
+      localStorage.removeItem(storage);
+      $('#video-points').value = '';
+      $('#video-reason').value = '';
+      await load(owner);
+      await loadCustomers();
+      say('积分流水已入账');
+    } catch (error) {
+      if (error.status && error.status < 500) localStorage.removeItem(storage);
+      throw error;
+    } finally { adjusting = false; }
+  }
+  function bind(id, callback) {
+    $(id).onsubmit = async event => {
+      event.preventDefault();
+      event.submitter.disabled = true;
+      try { await callback(); } catch (error) { say(error.message); }
+      finally { event.submitter.disabled = false; }
+    };
+  }
+  bind('#video-find', () => load(value('#video-customer-id').toUpperCase()));
+  bind('#video-create', async () => {
+    const data = await api('/api/video/customers', {note: value('#video-note')});
+    await load(data.customer_id);
+    await loadCustomers();
+    say('客户记录已建立');
+  });
+  bind('#video-link', async () => {
+    const owner = current;
+    await api(path(owner) + '/licenses', {license_id: value('#video-license')});
+    await load(owner);
+    say('已关联授权');
+    await refresh();
+  });
+  bind('#video-adjust', async () => {
+    const points = Number(value('#video-points'));
+    if (confirm('确认给 ' + current + ' 充值 ' + points + ' 积分？')) {
+      await adjust(current, {points, operator: value('#video-operator'), reason: value('#video-reason')});
+    }
+  });
+  $('#video-refresh-balances').onclick = loadCustomers;
+  loadCustomers();
+})();
+</script>

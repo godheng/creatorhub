@@ -231,9 +231,36 @@ function onPubType() {
   updatePubCoverHelp();
   syncPublishPlatformFields();
 }
-function pubFilesClear() { pubFilesDT = new DataTransfer(); _pubSync(); }
+let pubAiVideo = null;
+const BILI_AI_STATEMENT = "1";
+function clearPubAiVideo() {
+  if (pubAiVideo?.platform === "bilibili") {
+    const declaration = $("pub-bili-statement");
+    if (declaration.value === BILI_AI_STATEMENT) {
+      declaration.value = pubAiVideo.previousDeclaration;
+      declaration._csSync?.();
+    }
+  }
+  pubAiVideo = null;
+}
+function pubFilesClear() { clearPubAiVideo(); pubFilesDT = new DataTransfer(); _pubSync(); }
+function useAiVideoForPublish(row, platform) {
+  $("pub-type").value = "video";
+  onPubType();
+  pubAiVideo = {id: row.id, title: row.title, platform};
+  if (platform === "bilibili") {
+    const declaration = $("pub-bili-statement");
+    pubAiVideo.previousDeclaration = declaration.value;
+    declaration.value = BILI_AI_STATEMENT;
+    declaration._csSync?.();
+  }
+  $("pub-title").value = row.title;
+  $("pub-msg").textContent = "请核对发布账号、文案、可见范围和平台的 AI 声明。";
+  renderPubFiles();
+}
 function _pubSync() { const inp = $("pub-files"); if (inp) inp.files = pubFilesDT.files; renderPubFiles(); }
 function pubAddFiles(files) {
+  if (files.length) clearPubAiVideo();
   const isVideo = $("pub-type").value === "video";
   const ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook";
   const maxItems = tw ? 4 : ig ? 10 : fb ? 20 : 18;
@@ -254,6 +281,12 @@ let PUB_THUMB_URLS = [];
 function renderPubFiles() {
   const box = $("pub-filelist"); if (!box) return;
   PUB_THUMB_URLS.forEach(url => URL.revokeObjectURL(url)); PUB_THUMB_URLS = [];
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
+  if (aiVideo) {
+    box.innerHTML = `<span class="fp-chip"><span class="fp-ph">${ic("i-play")}</span><span>${esc(aiVideo.title)} · 本机 AI 视频 · 内容由 AI 生成</span><button type="button" onclick="pubFilesClear()" aria-label="移除">${ic("i-x")}</button></span>`;
+    globalThis.CreatorHubWorkbench?.previewUpdated?.();
+    return;
+  }
   box.innerHTML = [...pubFilesDT.files].map((f, i) => {
     const url = f.type.startsWith("image/") ? URL.createObjectURL(f) : "";
     if (url) PUB_THUMB_URLS.push(url);
@@ -394,25 +427,38 @@ async function addPublish(opts = {}) {
   const acc = $("pub-acc").value;
   if (!acc) { toast("请选择" + (PF_NAME[PLATFORM] || "发布") + "账号", "err"); return; }
   const files = Array.from($("pub-files").files);
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
   const coverSnap = pubCoverFile;
   const hasText = Boolean($("pub-title").value.trim() || $("pub-desc").value.trim() || $("pub-topics").value.trim());
   const ytThumbText = PLATFORM === "youtube" ? ($("pub-yt-thumbnail")?.value || "").trim() : "";
   if (saveAsDraft) {
-    if (!files.length && !coverSnap && !ytThumbText && !hasText) {
+    if (!files.length && !aiVideo && !coverSnap && !ytThumbText && !hasText) {
       toast("暂存本地草稿请至少填写标题/正文，或选择媒体/封面文件", "err");
       return;
     }
   } else {
-    if (!files.length && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
-    if (!files.length && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
+    if (!files.length && !aiVideo && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
+    if (!files.length && !aiVideo && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
   }
   let body;
   try { body = publishFormPayload({ saveAsDraft }); }
   catch (e) { $("pub-msg").textContent = e.message; toast(e.message, "err"); return; }
   const btn = evtBtn() || (saveAsDraft ? $("pub-draft-btn") : $("pub-submit-btn"));
+  if (aiVideo && body.bili_options && (body.bili_options.copyright !== 1 ||
+      body.bili_options.creation_statement_id !== Number(BILI_AI_STATEMENT))) {
+    toast("请选「自制」，并在创作声明中选择「含AI生成内容」", "err");
+    return;
+  }
   PUB_SUBMITTING = true;
-  $("pub-msg").textContent = files.length || coverSnap ? "上传中…" : "保存中…";
-  try { await withBusy(btn, saveAsDraft ? "暂存中" : "提交中", async () => {
+  try {
+    if (aiVideo && !saveAsDraft && !await uiConfirm({
+      title: "确认提交 AI 视频",
+      message: body.bili_options ? "创作声明已选「含AI生成内容」。确认提交此视频？"
+        : "此视频由 AI 生成。请按平台要求标注，确认后提交。",
+      okText: "确认提交",
+    })) return;
+    $("pub-msg").textContent = files.length || coverSnap ? "上传中…" : "保存中…";
+    await withBusy(btn, saveAsDraft ? "暂存中" : "提交中", async () => {
     try {
       if (!files.length) {
         PUB_UPLOAD_CACHE = { files: [], paths: [] };
@@ -440,7 +486,11 @@ async function addPublish(opts = {}) {
         $("pub-msg").textContent = "上传自定义封面…";
         coverPath = await uploadSingleCoverFile(coverSnap);
       }
-      const paths = PUB_UPLOAD_CACHE.paths;
+      let paths = PUB_UPLOAD_CACHE.paths;
+      if (aiVideo) {
+        const source = await api("/api/ai-video/jobs/" + aiVideo.id + "/publish-source?platform=" + aiVideo.platform);
+        paths = [source.path];
+      }
       await api("/api/publish", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, media_paths: paths, cover_path: coverPath, save_as_draft: saveAsDraft }),
@@ -450,7 +500,7 @@ async function addPublish(opts = {}) {
       try { unchanged = JSON.stringify(publishFormPayload({ saveAsDraft })) === JSON.stringify(body) &&
           Array.from($("pub-files").files).length === files.length &&
           Array.from($("pub-files").files).every((file, index) => file === files[index]) &&
-          pubCoverFile === coverSnap; } catch (_) {}
+          (pubAiVideo?.platform === PLATFORM ? pubAiVideo : null) === aiVideo && pubCoverFile === coverSnap; } catch (_) {}
       if (unchanged) {
         pubFilesClear(); pubCoverClear();
         $("pub-title").value = ""; $("pub-desc").value = ""; $("pub-topics").value = ""; $("pub-when").value = "";
@@ -477,10 +527,11 @@ async function addPublish(opts = {}) {
   }); } finally { PUB_SUBMITTING = false; }
   refreshPublish();
 }
-const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消" };
-const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid" };
+const PUB_ST = { draft: "本地草稿", pending: "排队中", publishing: "发布中", uncertain: "结果待确认", done: "已发布", failed: "失败", canceled: "已取消", queued: "排队中", submitted: "已提交", reviewing: "审核中" };
+const PUB_PILL = { draft: "draft", pending: "pending", publishing: "downloading", uncertain: "downloading", done: "done", failed: "failed", canceled: "invalid", queued: "pending", submitted: "downloading", reviewing: "downloading" };
 function pubStatusLabel(t) {
   if (!t) return "";
+  if (t.test && t.status === "uncertain") return "结果待核对";
   if (t.status === "draft") return t.schedule_needs_confirmation ? "待确认预约" : "本地草稿";
   if (t.status === "done" && t.publish_action === "draft") return "已存平台草稿";
   if (t.status === "publishing" && t.publish_action === "draft") return "存草稿中";
@@ -746,6 +797,11 @@ function renderPublishRows() {
   const rows = filter ? allRows.filter(t => t.status === filter) : allRows;
   if ($("tb-pub")) $("tb-pub").textContent = allRows.length;
   tbody.innerHTML = rows.map(t => {
+    if (t.test && t.task_id) return `<tr><td class="wrap"><b>${esc(t.title)}</b></td>
+      <td>${esc(t.account_name)}</td><td>视频 · 1</td><td>AI 视频 · 模拟</td>
+      <td class="mut">${esc(new Date(t.created_at).toLocaleString())}</td>
+      <td><span class="pill ${pubStatusPill(t)}">${pubStatusLabel(t)}</span> ${esc(t.error)}</td>
+      <td><button type="button" class="ghost sm" onclick="switchTab('ai-video',true);AiVideo.openJob(${jsArg(t.task_id)})">查看成片</button></td></tr>`;
     const accObj = (typeof findAnyAccount === "function" && findAnyAccount(t.account_id)) || ACCOUNTS.find(a => a.id === t.account_id);
     const pubAcc = accObj ? (accObj.alias || accObj.nickname || `账号 #${t.account_id}`) : (t.account_id ? `账号 #${t.account_id}` : "—");
     const pfBadge = GLOBAL_MODE ? `<span class="mx-mini-pf inline" style="margin-right:6px">${esc(PF_NAME[t.platform] || t.platform)}</span>` : "";
@@ -810,9 +866,13 @@ function renderPublishRows() {
 async function refreshPublish() {
   const isCurrent = beginViewRequest("publish");
   if (!$("pub-table")) return;
-  const rows = await api("/api/publish" + (GLOBAL_MODE ? "" : "?platform=" + (pfHasPublish(PLATFORM) ? PLATFORM : "xhs")));
+  const [rows, videoRows] = await Promise.all([
+    api("/api/publish" + (GLOBAL_MODE ? "" : "?platform=" + (pfHasPublish(PLATFORM) ? PLATFORM : "xhs"))),
+    !GLOBAL_MODE && PLATFORM === "douyin" ? apiFetch("/api/ai-video/publications?platform=douyin")
+      .then(response => response.ok ? response.json() : []).catch(() => []) : [],
+  ]);
   if (!isCurrent()) return;
-  PUBLISH_TASKS = rows;
+  PUBLISH_TASKS = [...videoRows, ...rows];
   renderPublishRows();
 }
 // 创作平台管理页/草稿箱必须复用账号自己的登录态，不能交给系统浏览器。

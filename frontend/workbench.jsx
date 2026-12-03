@@ -79,6 +79,7 @@ const groupSpecs = {
   danmaku: [["targets", "监控目标"], ["records", "弹幕记录"]],
   autocomment: [["rules", "评论规则"], ["tasks", "任务与审核"]],
   publish: [["editor", "单号精细发布", null, true], ["matrix", "矩阵多号群发", null, false, "同平台多号群发"], ["records", "发布记录"], ["published", "已发布作品", ["xhs", "rednote"], true]],
+  "ai-video": [["generate", "生成视频", null, true], ["records", "生成记录", null, true]],
   notifications: [["channels", "通知渠道"], ["webhooks", "Webhook 订阅"]],
   "risk-control": [["status", "账号状态"], ["rules", "风控规则"]],
   "youtube-tools": [["yt-interact", "互动操作"], ["yt-watch", "真实观看"], ["yt-warmup", "关键词养号"], ["yt-discover", "发现与多频道"]],
@@ -208,6 +209,9 @@ function SectionTabs({ group, platform, globalMode }) {
   }, [platform, globalMode]);
   useLayoutEffect(() => selectionMarker(list.current, '[data-state="active"]', "line"), []);
   useLayoutEffect(() => {
+    if (group.key === "ai-video" && previous.current !== value) {
+      document.dispatchEvent(new CustomEvent("ai-video-section", { detail: value }));
+    }
     if (previous.current !== value) {
       const direction = group.items.findIndex(item => item.value === value) > group.items.findIndex(item => item.value === previous.current) ? 1 : -1;
       reveal(root.current?.querySelector('.wb-tabpanel:not([hidden]) > div'), "x", direction);
@@ -319,7 +323,7 @@ const latestReads = new Map();
 let readSerial = 0;
 const prefixes = { overview: ["/api/overview", "/api/stats", "/api/task-queue", "/api/matrix/overview"], "media-hub": ["/api/matrix/media-hub"], accounts: ["/api/accounts", "/api/matrix/accounts", "/api/browser-runtimes", "/api/proxies"],
   monitors: ["/api/monitors", "/api/contents"], comments: ["/api/comment-watches", "/api/comments"], danmaku: ["/api/danmaku"],
-  collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
+  collections: ["/api/collections"], queue: ["/api/task-queue"], publish: ["/api/publish", "/api/matrix/publish-batch"], "ai-video": ["/api/ai-video/workbench", "/api/ai-video/records"], autocomment: ["/api/comment-rules", "/api/comment-tasks"],
   settings: ["/api/settings", "/api/channels/protocol"], notifications: ["/api/notifications"], "risk-control": ["/api/risk"], hub: ["/api/accounts", "/api/hub", "/api/matrix/hub-analytics"] };
 let menuOpen = false, sheetOpen = false;
 let lastContext = context();

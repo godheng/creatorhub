@@ -277,6 +277,9 @@ def update_health_check() -> int:
             assert (channels_js / "finder_protocol_browser_bootstrap.js").is_file()
             for name in ("desktop/web/app.js", "desktop/web/index.html", "config.example.yaml", "LICENSE", "app/license_public.pem", "COMMERCIAL-NOTICE.txt"):
                 assert (resources() / name).is_file(), name
+            assert any(route.path == "/api/ai-video/jobs" for route in app.routes)
+            assert (resources() / "video-prompt-templates.example.yaml").is_file()
+            assert (resources() / "guide/ai-video-phase1.md").is_file()
             assert all(Path(path).is_file() for path in compute_driver_executable())
             assert Path(get_ffmpeg_exe()).is_file()
             verify_shared_runtimes()
