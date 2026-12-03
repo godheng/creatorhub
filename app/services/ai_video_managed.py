@@ -238,7 +238,7 @@ def deliver(owner, job, identity, *, force=False):
                     except (httpx.HTTPError, HTTPException, ValueError) as exc:
                         raise ai_video_media.DeliveryPending("download", PROBLEMS["download"]) from exc
                 target = Path(row.path)
-                row.sha256 = ai_video_media.verify_and_save(source, target, row.duration)
+                row.sha256 = ai_video_media.verify_and_save(source, target)
                 stat = target.stat()
                 row.size, row.mtime_ns = stat.st_size, stat.st_mtime_ns
                 session.commit()
@@ -276,7 +276,7 @@ def recheck(owner, job, identity):
             if not ffmpeg:
                 return
             try:
-                if ai_video_media.media_info(ffmpeg, Path(row.path), row.duration) == (1080, 1920, True):
+                if ai_video_media.media_info(ffmpeg, Path(row.path)) == (1080, 1920, True):
                     return
             except (ai_video_media.DeliveryPending, OSError):
                 return

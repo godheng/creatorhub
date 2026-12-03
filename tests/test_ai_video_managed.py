@@ -173,11 +173,12 @@ def rig(env, tmp_path, monkeypatch):
     return fixture
 
 
-def make_media(tmp_path, duration, size="1088x1920", sar="1"):
+def make_media(tmp_path, duration, size="1088x1920", sar="1", *, audio_duration=None):
     output = tmp_path / f"asset-{duration}-{size}.mp4"
+    audio = ["-f", "lavfi", "-i", f"anullsrc=d={audio_duration}", "-c:a", "aac"] if audio_duration else []
     subprocess.run([media.find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", f"color=c=blue:s={size}:r=24",
-                    "-vf", f"setsar={sar}", "-t", str(duration), "-c:v", "libx264",
+                    "-f", "lavfi", "-i", f"color=c=blue:s={size}:r=24:d={duration}", *audio,
+                    "-vf", f"setsar={sar}", "-c:v", "libx264",
                     "-preset", "ultrafast", "-threads", "2", "-pix_fmt", "yuv420p",
                     "-metadata", "aigc=AI-generated", "-movflags", "use_metadata_tags", str(output)],
                    check=True, timeout=45)
@@ -470,14 +471,17 @@ async def test_nginx_jobs_limit_accepts_local_reference_over_one_mib(env, rig, t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sar,actual_duration,expected", [
-    ("0", 5, "ready"), ("2", 5, "delivery"), ("1", 4, "delivery"),
+@pytest.mark.parametrize("sar,ordered_seconds,actual_duration,audio_duration,expected", [
+    ("0", 5, 5, None, "ready"), ("2", 5, 5, None, "delivery"),
+    ("1", 5, 4, None, "ready"), ("1", 10, 4, None, "ready"), ("1", 15, 4, None, "ready"),
+    ("1", 5, 5.18, None, "ready"), ("1", 5, 3.95, 6, "delivery"),
 ])
-async def test_native_sar_delivery(env, rig, tmp_path, monkeypatch, sar, actual_duration, expected):
+async def test_native_sar_delivery(env, rig, tmp_path, monkeypatch, sar, ordered_seconds,
+                                   actual_duration, audio_duration, expected):
     client, *_ = env
-    task = (await create_job(client, 5)).json()["id"]
+    task = (await create_job(client, ordered_seconds)).json()["id"]
     rig.poll()
-    rig.asset = make_media(tmp_path, actual_duration, size="1080x1920", sar=sar)
+    rig.asset = make_media(tmp_path, actual_duration, size="1080x1920", sar=sar, audio_duration=audio_duration)
     ffmpeg = media.find_ffmpeg()
     report = media.ffmpeg_run(ffmpeg, ["-i", str(rig.asset), "-vf", "showinfo",
                                      "-frames:v", "1", "-f", "null", "-"], 15)
@@ -498,7 +502,9 @@ async def test_native_sar_delivery(env, rig, tmp_path, monkeypatch, sar, actual_
     if expected == "ready":
         assert row["local_saved"] and row["billing"] == "consume"
         saved = managed.local_path(task)
-        assert media.media_info(ffmpeg, saved, 5) == (1080, 1920, True)
+        assert media.media_info(ffmpeg, saved) == (1080, 1920, True)
+        if sar == "1":
+            assert saved.read_bytes() == rig.asset.read_bytes()
         assert (await client.get(row["preview_url"])).content == saved.read_bytes()
         managed.step()
         ledger = await get(client, "/ledger")
@@ -717,7 +723,7 @@ async def test_duration_direct_delivery_and_single_settlement(env, rig, tmp_path
     assert (await snapshot(client))["frozen"] == 0
     path = managed.local_path(task)
     assert path.is_relative_to(rig.download_directory)
-    assert media.media_info(media.find_ffmpeg(), path, duration) == (1080, 1920, True)
+    assert media.media_info(media.find_ffmpeg(), path) == (1080, 1920, True)
     assert b"AI-generated" in path.read_bytes()
     assert len(rig.local_downloads) == 1
     receipt = {"width": 1080, "height": 1920, "duration": duration, "ratio": "9:16", "size": path.stat().st_size,
