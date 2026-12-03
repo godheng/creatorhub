@@ -6,7 +6,11 @@ server:
 
 # AI 视频联调配置与提示词模板替换方式见 guide/ai-video-phase1.md。
 ai_video:
-  mode: off
+  mode: off  # 授权服务上线并配置正式报价后设 commercial。
+  optimizer: assistant
+  assistant_vision: false
+  template_path: video-prompt-templates.yaml
+  # 优云视频 Key 由云服务器注入 COMPSHARE_VIDEO_API_KEY。
 
 engine:
   scan_interval_seconds: 300      # 全局扫描间隔（1–86400 秒）；弹幕可跟随此值，其他监控单独设置

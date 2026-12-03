@@ -3918,3 +3918,5 @@
   .ep-cover-meta { flex:1 1 160px; min-width:0; display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--mut); }
   .ep-cover-meta b { color:var(--fg-strong); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pill.draft { background:color-mix(in srgb,var(--mut) 16%,transparent); color:var(--fg-strong); border:1px solid color-mix(in srgb,var(--mut) 35%,transparent); }
+
+.av-preview-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }

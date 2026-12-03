@@ -24,7 +24,9 @@
           <div class="av-line"><label for="av-prompt">AI优化提示词</label><span class="av-opt-state" id="av-opt-state" role="status"></span></div>
           <textarea id="av-prompt" maxlength="8000" rows="4" placeholder="提交描述或素材后，优化结果会填写在这里"></textarea>
           <div class="mut av-form-help">可直接编辑，生成视频时使用这里的内容。</div>
-          <div class="av-spec"><svg aria-hidden="true"><use href="#i-info"/></svg><b>输出规格</b><span class="mut">9:16 竖屏 · 5 秒 · 720p · MP4</span></div>
+          <div class="av-spec"><svg aria-hidden="true"><use href="#i-info"/></svg><b>输出规格</b><span class="mut" id="av-spec">9:16 竖屏 · 1080P · MP4</span></div>
+          <label for="av-duration">视频时长</label>
+          <select id="av-duration"><option value="5">5 秒</option><option value="10">10 秒</option><option value="15">15 秒</option></select>
           <div class="av-line av-generate">
             <div><span class="mut">本次消耗</span> <strong id="av-quote">—</strong> <span class="mut" id="av-price"></span><div class="mut">1 积分 = ¥1 · 确认生成失败后解冻</div></div>
             <button type="button" id="av-generate" disabled><svg aria-hidden="true"><use href="#i-sparkles"/></svg>生成视频</button>
@@ -44,8 +46,13 @@
           </div>
           <button type="button" class="ghost" id="av-retry-play" hidden>重试播放</button>
           <div class="av-line av-preview-footer">
-            <div><b id="av-preview-title">暂无成片</b><div class="mut">9:16 · 5 秒 · 720p</div></div>
-            <button type="button" class="ghost" id="av-publish-open" disabled><svg aria-hidden="true"><use href="#i-send"/></svg><span id="av-publish-label">一键发布</span></button>
+            <div><b id="av-preview-title">暂无成片</b><div class="mut" id="av-preview-spec"></div><div class="mut" id="av-local-status" role="status"></div></div>
+            <div class="av-preview-actions">
+              <button type="button" class="ghost" id="av-download" disabled>下载视频</button>
+              <button type="button" class="ghost" id="av-save-as" hidden>另存为</button>
+              <button type="button" class="ghost" id="av-reveal" hidden>打开文件位置</button>
+              <button type="button" class="ghost" id="av-publish-open" disabled><svg aria-hidden="true"><use href="#i-send"/></svg><span id="av-publish-label">一键发布</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -62,7 +69,7 @@
       <form id="av-publish-form">
         <div class="av-line av-dialog-header"><div><h2 id="av-publish-heading">一键发布</h2><div class="mut">确认发布账号和文案后提交。</div></div><button type="button" class="ghost" data-av-close aria-label="关闭">×</button></div>
         <div class="av-dialog-body">
-          <div class="av-spec"><svg aria-hidden="true"><use href="#i-play"/></svg><div><b id="av-publish-title"></b><div class="mut">9:16 · 5 秒 · 720p · MP4</div></div></div>
+          <div class="av-spec"><svg aria-hidden="true"><use href="#i-play"/></svg><div><b id="av-publish-title"></b><div id="av-publish-spec" class="mut"></div></div></div>
           <label for="av-account">发布账号</label>
           <select id="av-account" required></select>
           <div class="mut">仅显示已开通发布权限的账号。</div>
@@ -78,6 +85,14 @@
         </div>
         <footer class="av-line"><span class="mut">发布不消耗积分</span><div><button type="button" class="ghost" data-av-close>取消</button> <button type="submit" id="av-publish-submit" disabled><svg aria-hidden="true"><use href="#i-send"/></svg>确认发布</button></div></footer>
       </form>
+    </dialog>
+    <dialog class="av-dialog" id="av-contact-dialog" aria-labelledby="av-contact-heading">
+      <div class="av-line av-dialog-header"><h2 id="av-contact-heading">联系充值</h2><button type="button" class="ghost" data-av-close aria-label="关闭">×</button></div>
+      <div class="av-dialog-body">
+        <p id="av-contact"></p>
+        <p>客户编号 <strong id="av-customer"></strong> <button type="button" class="ghost" id="av-copy-customer">复制编号</button></p>
+        <p id="av-copy-status" role="status"></p>
+      </div>
     </dialog>
     <dialog class="av-dialog av-ledger" id="av-ledger-dialog" aria-labelledby="av-ledger-heading">
       <div class="av-line av-dialog-header"><h2 id="av-ledger-heading">积分明细</h2><button type="button" class="ghost" data-av-close aria-label="关闭">×</button></div>

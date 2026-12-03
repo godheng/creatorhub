@@ -175,7 +175,9 @@ async def test_wallet_atomicity_receipts_restart_and_inline_asset(env, monkeypat
     previews = await client.get(row["preview_url"], headers={"Range": "bytes=0-511"})
     assert previews.status_code == 206 and len(previews.content) == 512
     assert previews.headers["content-disposition"] == "inline" and b"ftyp" in previews.content
-    assert (await client.get(f"/api/ai-video/jobs/{task_id}/download")).status_code == 404
+    download = await client.get(f"/api/ai-video/jobs/{task_id}/download")
+    assert download.status_code == 200 and "attachment" in download.headers["content-disposition"]
+    assert download.content == video.asset_path(task_id).read_bytes()
     reader = read_frames(str(video.asset_path(task_id)))
     assert (meta := next(reader))["size"] == (720, 1280)
     assert meta["duration"] == pytest.approx(5)

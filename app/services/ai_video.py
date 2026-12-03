@@ -49,7 +49,7 @@ class TestPublishAccount(BaseModel):
 
 
 class Settings(BaseModel):
-    mode: Literal["off", "test"] = "off"
+    mode: Literal["off", "test", "commercial"] = "off"
     optimizer: Literal["mock", "assistant"] = "mock"
     assistant_vision: bool = False
     video_model: Literal["off", "mock"] = "off"
@@ -85,7 +85,11 @@ def owner_key() -> str:
         return ""
     # This license-scoped account is for the local TEST ledger only. A commercial
     # implementation needs the authoritative customer identifier and remote ledger.
-    return "test:" + hashlib.sha256(state["license_id"].encode()).hexdigest()
+    return legacy_owner(state["license_id"])
+
+
+def legacy_owner(license_id: str) -> str:
+    return "test:" + hashlib.sha256(license_id.encode()).hexdigest()
 
 
 class TemplateError(ValueError):
@@ -428,7 +432,16 @@ async def run_worker() -> None:
     while True:
         try:
             cfg = settings()
-            if cfg.mode == "test" and (owner := owner_key()):
+            if cfg.mode == "commercial" and licensing.status().get("valid"):
+                from app.services import ai_video_managed
+                from fastapi import HTTPException
+                try:
+                    await asyncio.to_thread(ai_video_managed.step)
+                except HTTPException:
+                    # Authorization or connectivity is rechecked on the next tick.
+                    await asyncio.sleep(5)
+                await asyncio.sleep(3)
+            elif cfg.mode == "test" and (owner := owner_key()):
                 step_publications(cfg, owner)
                 await step_generation(cfg, owner)
         except Exception:

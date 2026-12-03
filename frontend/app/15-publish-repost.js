@@ -231,9 +231,19 @@ function onPubType() {
   updatePubCoverHelp();
   syncPublishPlatformFields();
 }
-function pubFilesClear() { pubFilesDT = new DataTransfer(); _pubSync(); }
+let pubAiVideo = null;
+function pubFilesClear() { pubAiVideo = null; pubFilesDT = new DataTransfer(); _pubSync(); }
+function useAiVideoForPublish(row, platform) {
+  $("pub-type").value = "video";
+  onPubType();
+  pubAiVideo = {id: row.id, title: row.title, platform};
+  $("pub-title").value = row.title;
+  $("pub-msg").textContent = "已带入本机 AI 视频，请确认发布账号、文案和可见范围。";
+  renderPubFiles();
+}
 function _pubSync() { const inp = $("pub-files"); if (inp) inp.files = pubFilesDT.files; renderPubFiles(); }
 function pubAddFiles(files) {
+  if (files.length) pubAiVideo = null;
   const isVideo = $("pub-type").value === "video";
   const ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook";
   const maxItems = tw ? 4 : ig ? 10 : fb ? 20 : 18;
@@ -254,6 +264,12 @@ let PUB_THUMB_URLS = [];
 function renderPubFiles() {
   const box = $("pub-filelist"); if (!box) return;
   PUB_THUMB_URLS.forEach(url => URL.revokeObjectURL(url)); PUB_THUMB_URLS = [];
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
+  if (aiVideo) {
+    box.innerHTML = `<span class="fp-chip"><span class="fp-ph">${ic("i-play")}</span><span>${esc(aiVideo.title)} · 本机 AI 视频</span><button type="button" onclick="pubFilesClear()" aria-label="移除">${ic("i-x")}</button></span>`;
+    globalThis.CreatorHubWorkbench?.previewUpdated?.();
+    return;
+  }
   box.innerHTML = [...pubFilesDT.files].map((f, i) => {
     const url = f.type.startsWith("image/") ? URL.createObjectURL(f) : "";
     if (url) PUB_THUMB_URLS.push(url);
@@ -394,17 +410,18 @@ async function addPublish(opts = {}) {
   const acc = $("pub-acc").value;
   if (!acc) { toast("请选择" + (PF_NAME[PLATFORM] || "发布") + "账号", "err"); return; }
   const files = Array.from($("pub-files").files);
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
   const coverSnap = pubCoverFile;
   const hasText = Boolean($("pub-title").value.trim() || $("pub-desc").value.trim() || $("pub-topics").value.trim());
   const ytThumbText = PLATFORM === "youtube" ? ($("pub-yt-thumbnail")?.value || "").trim() : "";
   if (saveAsDraft) {
-    if (!files.length && !coverSnap && !ytThumbText && !hasText) {
+    if (!files.length && !aiVideo && !coverSnap && !ytThumbText && !hasText) {
       toast("暂存本地草稿请至少填写标题/正文，或选择媒体/封面文件", "err");
       return;
     }
   } else {
-    if (!files.length && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
-    if (!files.length && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
+    if (!files.length && !aiVideo && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
+    if (!files.length && !aiVideo && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
   }
   let body;
   try { body = publishFormPayload({ saveAsDraft }); }
@@ -440,7 +457,11 @@ async function addPublish(opts = {}) {
         $("pub-msg").textContent = "上传自定义封面…";
         coverPath = await uploadSingleCoverFile(coverSnap);
       }
-      const paths = PUB_UPLOAD_CACHE.paths;
+      let paths = PUB_UPLOAD_CACHE.paths;
+      if (aiVideo) {
+        const source = await api("/api/ai-video/jobs/" + aiVideo.id + "/publish-source?platform=" + aiVideo.platform);
+        paths = [source.path];
+      }
       await api("/api/publish", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, media_paths: paths, cover_path: coverPath, save_as_draft: saveAsDraft }),
@@ -450,7 +471,7 @@ async function addPublish(opts = {}) {
       try { unchanged = JSON.stringify(publishFormPayload({ saveAsDraft })) === JSON.stringify(body) &&
           Array.from($("pub-files").files).length === files.length &&
           Array.from($("pub-files").files).every((file, index) => file === files[index]) &&
-          pubCoverFile === coverSnap; } catch (_) {}
+          (pubAiVideo?.platform === PLATFORM ? pubAiVideo : null) === aiVideo && pubCoverFile === coverSnap; } catch (_) {}
       if (unchanged) {
         pubFilesClear(); pubCoverClear();
         $("pub-title").value = ""; $("pub-desc").value = ""; $("pub-topics").value = ""; $("pub-when").value = "";

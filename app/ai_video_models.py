@@ -70,3 +70,31 @@ class VideoPublication(SQLModel, table=True):
     receipt: str = ""
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+
+class VideoCustomerBinding(SQLModel, table=True):
+    license_id: str = Field(primary_key=True)
+    customer_id: str
+
+
+class VideoLocalDelivery(SQLModel, table=True):
+    id: str = Field(primary_key=True)
+    owner: str = Field(index=True)
+    path: str
+    duration: int
+    size: int = 0
+    mtime_ns: int = 0
+    sha256: str = ""
+    acknowledged: bool = False
+    problem: str = ""
+    next_attempt: float = 0
+
+
+class VideoSubmissionOutbox(SQLModel, table=True):
+    key: str = Field(primary_key=True)
+    owner: str = Field(index=True)
+    payload: str
+    receipt_id: str = ""
+    error: str = ""
+    error_status: int = 0
+    created: float = 0

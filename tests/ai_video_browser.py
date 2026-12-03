@@ -155,7 +155,8 @@ async def test_ai_video_desktop(env, tmp_path):
             with_requests = []
             page.on("request", lambda req: with_requests.append(req.url) if "/api/ai-video/" in req.url else None)
             await page.locator("#av-recharge").click()
-            await expect(page.locator("dialog[open]")).to_have_count(0)
+            await expect(page.locator("#av-contact-dialog")).to_be_visible()
+            await page.locator("#av-contact-dialog [data-av-close]").click()
             await expect(page.locator("#av-balance")).to_have_text("16 积分")
             assert len(outbound) == before and not with_requests and page.url.endswith("#ai-video")
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import re
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -12,7 +14,7 @@ from sqlmodel import select
 from app.agent.providers import ModelError
 from app.ai_video_models import VideoGeneration, VideoLedgerEntry, VideoOptimization, VideoPublication
 from app.db import get_session
-from app.services import ai_video as video
+from app.services import ai_video as video, ai_video_managed as managed
 from app.submissions import submit_once
 
 router = APIRouter(prefix="/api/ai-video")
@@ -24,6 +26,7 @@ class GenerationIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=8000)
     quote_points: int = Field(gt=0)
     retry_id: str = ""
+    duration: Literal[5, 10, 15] = 5
 
     @field_validator("prompt")
     @classmethod
@@ -50,6 +53,8 @@ def _platform(platform: str) -> None:
 
 
 def _owner(cfg: video.Settings) -> str:
+    if cfg.mode == "commercial":
+        return managed.customer()
     owner = video.owner_key()
     if not owner:
         raise HTTPException(403, "授权未激活或已到期")
@@ -65,6 +70,11 @@ def _job(session, task_id: str, owner: str) -> VideoGeneration:
     return task
 
 
+def _legacy_job(session, owner: str, task_id: str) -> VideoGeneration | None:
+    row = session.get(VideoGeneration, task_id)
+    return row if row and row.owner in managed.legacy_owners(session, owner) else None
+
+
 def _summary(row: VideoGeneration, published: VideoPublication | None = None) -> dict:
     with get_session() as session:
         settled = session.get(VideoLedgerEntry, row.id + ":settled")
@@ -73,6 +83,8 @@ def _summary(row: VideoGeneration, published: VideoPublication | None = None) ->
     return {
         "id": row.id, "title": row.title, "mode": row.mode, "platform": row.platform,
         "points": row.points, "status": row.status, "error": row.error, "billing": billing,
+        "spec": {**video.SPEC, "resolution": "720p"}, "local_saved": row.status == "ready",
+        "downloadable": row.status == "ready",
         "created_at": row.created_at.isoformat() + "Z",
         "publication": _publication(published) if published else None,
         "updated_at": row.updated_at.isoformat() + "Z",
@@ -89,7 +101,7 @@ def _publication(row: VideoPublication) -> dict:
 
 
 def _require_key(request: Request) -> None:
-    if not request.headers.get("idempotency-key"):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{15,127}", request.headers.get("idempotency-key", "")):
         raise HTTPException(422, "缺少提交编号")
 
 
@@ -97,6 +109,22 @@ def _require_key(request: Request) -> None:
 def workbench(platform: str):
     _platform(platform)
     cfg = video.settings()
+    if cfg.mode == "commercial":
+        try:
+            state = managed.workbench(platform)
+            with get_session() as session:
+                owners = managed.legacy_owners(session, state["customer_id"])
+                history = session.exec(select(VideoGeneration).where(
+                    VideoGeneration.owner.in_(owners), VideoGeneration.platform == platform,
+                )).all()
+                state["jobs"].extend({**_summary(row), "legacy": True} for row in history)
+            state["jobs"].sort(key=lambda row: row["created_at"], reverse=True)
+            return state
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            return {"enabled": False, "reason": exc.detail, "jobs": [], "spec": managed.SPEC,
+                    "publish_available": False}
     owner = video.owner_key()
     if not owner or cfg.mode != "test":
         return {
@@ -131,7 +159,10 @@ def workbench(platform: str):
 
 @router.get("/ledger")
 def ledger():
-    owner = _owner(video.settings())
+    cfg = video.settings()
+    if cfg.mode == "commercial":
+        return managed.cloud("/ledger")
+    owner = _owner(cfg)
     with get_session() as session:
         rows = session.exec(select(VideoLedgerEntry).where(
             VideoLedgerEntry.owner == owner,
@@ -149,7 +180,7 @@ async def optimize(platform: str = Form(...), mode: video.Mode = Form(...),
                    image: list[UploadFile] | None = File(None)):
     _platform(platform)
     cfg = video.settings()
-    owner = _owner(cfg)
+    owner = await asyncio.to_thread(_owner, cfg)
     description = description.strip()
     reference = b""
     if mode == "text_to_video" and (not description or image):
@@ -168,7 +199,7 @@ async def optimize(platform: str = Form(...), mode: video.Mode = Form(...),
         raise HTTPException(503, str(exc)) from exc
     except (ModelError, ValueError) as exc:
         raise HTTPException(502, "提示词优化未完成，请重试") from exc
-    if _owner(cfg) != owner:
+    if await asyncio.to_thread(_owner, cfg) != owner:
         raise HTTPException(403, "账户已切换，请重新提交素材")
     with get_session() as session:
         row = VideoOptimization(owner=owner, platform=platform, mode=mode, description=description,
@@ -184,6 +215,22 @@ def generate(body: GenerationIn, request: Request):
     _platform(body.platform)
     _require_key(request)
     cfg = video.settings()
+    if cfg.mode == "commercial":
+        identity = managed.credentials()
+        owner = managed.customer(identity, refresh=True)
+        with get_session() as session:
+            opt = session.get(VideoOptimization, body.optimization_id)
+            if not opt or opt.owner != owner or opt.platform != body.platform:
+                raise HTTPException(404, "请先在当前平台提交描述或素材")
+            payload = {**body.model_dump(), "mode": opt.mode, "description": opt.description,
+                       "template_version": opt.template_version,
+                       "reference": base64.b64encode(opt.reference).decode("ascii")}
+            if body.retry_id and (old := _legacy_job(session, owner, body.retry_id)):
+                if old.status not in ("failed", "unavailable") or old.platform != body.platform:
+                    raise HTTPException(409, "请先核对原任务结果")
+                payload["retry_id"] = ""
+                payload["legacy_retry_id"] = body.retry_id
+        return managed.post_outbox(request.headers["idempotency-key"], owner, payload, identity)
     owner = _owner(cfg)
     with get_session() as session:
         video.write_lock(session)
@@ -228,6 +275,9 @@ def generate(body: GenerationIn, request: Request):
 
 @router.api_route("/jobs/{task_id}/preview", methods=["GET", "HEAD"])
 def preview(task_id: str):
+    if video.settings().mode == "commercial":
+        return FileResponse(_download_path(task_id), media_type="video/mp4",
+                            headers={"Content-Disposition": "inline"})
     owner = _owner(video.settings())
     with get_session() as session:
         task = _job(session, task_id, owner)
@@ -315,6 +365,30 @@ def publish(task_id: str, body: PublicationIn, request: Request):
 
 @router.post("/jobs/{task_id}/recheck")
 def recheck(task_id: str):
+    if video.settings().mode == "commercial":
+        identity = managed.credentials()
+        snap = managed.snapshot(identity=identity)
+        owner = snap["customer_id"]
+        job = next((r for r in snap["jobs"] if r["id"] == task_id), None)
+        if job is None:
+            with get_session() as session:
+                old = _legacy_job(session, owner, task_id)
+                if not old:
+                    raise HTTPException(404, "视频记录不存在")
+                if old.status == "ready" and video.inspect_ready(task_id):
+                    return _summary(old)
+            with get_session() as session:
+                old = _legacy_job(session, owner, task_id)
+                if old and old.status == "uncertain" and old.upstream_status == "success":
+                    try:
+                        video.recover_asset(old, video.settings())
+                    except (OSError, video.AssetCheckPending):
+                        pass
+                    session.refresh(old)
+                return _summary(old)
+        if job["status"] in {"delivery", "ready"}:
+            managed.recheck(owner, job, identity)
+        return managed.decoration(owner, job)
     owner = _owner(video.settings())
     with get_session() as session:
         _job(session, task_id, owner)
@@ -325,6 +399,24 @@ def recheck(task_id: str):
 
 @router.get("/jobs/{task_id}/inputs")
 def generation_inputs(task_id: str):
+    if video.settings().mode == "commercial":
+        identity = managed.credentials()
+        owner = managed.customer(identity)
+        with get_session() as session:
+            old = _legacy_job(session, owner, task_id)
+            legacy = session.get(VideoOptimization, old.optimization_id) if old else None
+            if old and old.status not in ("failed", "unavailable"):
+                raise HTTPException(409, "请先核对任务结果")
+            original = {"platform": old.platform, "mode": old.mode, "description": legacy.description,
+                        "prompt": old.prompt, "template_version": old.template_version,
+                        "reference": base64.b64encode(legacy.reference).decode("ascii"), "duration": 5
+                        } if legacy and legacy.owner == old.owner else None
+        if original is None:
+            original = managed.cloud(f"/jobs/{task_id}/inputs", identity=identity)
+        opt_id = managed.restored_optimization(owner, task_id, original)
+        return {"optimization_id": opt_id, "mode": original["mode"], "description": original["description"],
+                "prompt": original["prompt"], "duration": original["duration"],
+                "reference_url": f"/api/ai-video/jobs/{task_id}/reference" if original["reference"] else ""}
     owner = _owner(video.settings())
     with get_session() as session:
         task = _job(session, task_id, owner)
@@ -340,10 +432,58 @@ def generation_inputs(task_id: str):
 @router.get("/jobs/{task_id}/reference")
 def generation_reference(task_id: str):
     from fastapi.responses import Response
-    owner = _owner(video.settings())
+    cfg = video.settings()
+    owner = _owner(cfg)
     with get_session() as session:
-        task = _job(session, task_id, owner)
-        opt = session.get(VideoOptimization, task.optimization_id)
+        opt_id = task_id + "-restore" if cfg.mode == "commercial" else _job(session, task_id, owner).optimization_id
+        opt = session.get(VideoOptimization, opt_id)
         if not opt or opt.owner != owner or not opt.reference:
             raise HTTPException(404, "参考图不存在")
         return Response(opt.reference, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+
+def _download_path(task_id: str):
+    cfg = video.settings()
+    owner = _owner(cfg)
+    with get_session() as session:
+        if cfg.mode == "commercial":
+            if not _legacy_job(session, owner, task_id):
+                return managed.local_path(task_id)
+        else:
+            _job(session, task_id, owner)
+    if not video.inspect_ready(task_id):
+        raise HTTPException(409, "本机成片暂不可用")
+    return video.asset_path(task_id)
+
+
+@router.get("/jobs/{task_id}/download")
+def download(task_id: str):
+    return FileResponse(_download_path(task_id), filename=f"AiSpaceKit-{task_id}.mp4", media_type="video/mp4")
+
+
+@router.post("/jobs/{task_id}/reveal")
+def reveal(task_id: str, request: Request):
+    from app.services.contents import _reveal_in_file_manager
+    from app.services.share_downloads import _require_local_action
+    _require_local_action(request)
+    path = _download_path(task_id)
+    try:
+        _reveal_in_file_manager(path)
+    except OSError as exc:
+        raise HTTPException(500, "暂时无法打开本机文件位置") from exc
+    return {"ok": True}
+
+
+@router.get("/jobs/{task_id}/publish-source")
+def publish_source(task_id: str, platform: str):
+    _platform(platform)
+    if video.settings().mode != "commercial":
+        raise HTTPException(404, "视频记录不存在")
+    state = managed.snapshot(platform)
+    if not any(row["id"] == task_id and row["status"] in {"delivery", "ready"} for row in state["jobs"]):
+        with get_session() as session:
+            old = _legacy_job(session, state["customer_id"], task_id)
+            if not old or old.platform != platform or old.status != "ready":
+                raise HTTPException(404, "当前平台没有这项可用成片")
+    return {"path": str(_download_path(task_id))}

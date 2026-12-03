@@ -14277,9 +14277,19 @@ function onPubType() {
   updatePubCoverHelp();
   syncPublishPlatformFields();
 }
-function pubFilesClear() { pubFilesDT = new DataTransfer(); _pubSync(); }
+let pubAiVideo = null;
+function pubFilesClear() { pubAiVideo = null; pubFilesDT = new DataTransfer(); _pubSync(); }
+function useAiVideoForPublish(row, platform) {
+  $("pub-type").value = "video";
+  onPubType();
+  pubAiVideo = {id: row.id, title: row.title, platform};
+  $("pub-title").value = row.title;
+  $("pub-msg").textContent = "已带入本机 AI 视频，请确认发布账号、文案和可见范围。";
+  renderPubFiles();
+}
 function _pubSync() { const inp = $("pub-files"); if (inp) inp.files = pubFilesDT.files; renderPubFiles(); }
 function pubAddFiles(files) {
+  if (files.length) pubAiVideo = null;
   const isVideo = $("pub-type").value === "video";
   const ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook";
   const maxItems = tw ? 4 : ig ? 10 : fb ? 20 : 18;
@@ -14300,6 +14310,12 @@ let PUB_THUMB_URLS = [];
 function renderPubFiles() {
   const box = $("pub-filelist"); if (!box) return;
   PUB_THUMB_URLS.forEach(url => URL.revokeObjectURL(url)); PUB_THUMB_URLS = [];
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
+  if (aiVideo) {
+    box.innerHTML = `<span class="fp-chip"><span class="fp-ph">${ic("i-play")}</span><span>${esc(aiVideo.title)} · 本机 AI 视频</span><button type="button" onclick="pubFilesClear()" aria-label="移除">${ic("i-x")}</button></span>`;
+    globalThis.CreatorHubWorkbench?.previewUpdated?.();
+    return;
+  }
   box.innerHTML = [...pubFilesDT.files].map((f, i) => {
     const url = f.type.startsWith("image/") ? URL.createObjectURL(f) : "";
     if (url) PUB_THUMB_URLS.push(url);
@@ -14440,17 +14456,18 @@ async function addPublish(opts = {}) {
   const acc = $("pub-acc").value;
   if (!acc) { toast("请选择" + (PF_NAME[PLATFORM] || "发布") + "账号", "err"); return; }
   const files = Array.from($("pub-files").files);
+  const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
   const coverSnap = pubCoverFile;
   const hasText = Boolean($("pub-title").value.trim() || $("pub-desc").value.trim() || $("pub-topics").value.trim());
   const ytThumbText = PLATFORM === "youtube" ? ($("pub-yt-thumbnail")?.value || "").trim() : "";
   if (saveAsDraft) {
-    if (!files.length && !coverSnap && !ytThumbText && !hasText) {
+    if (!files.length && !aiVideo && !coverSnap && !ytThumbText && !hasText) {
       toast("暂存本地草稿请至少填写标题/正文，或选择媒体/封面文件", "err");
       return;
     }
   } else {
-    if (!files.length && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
-    if (!files.length && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
+    if (!files.length && !aiVideo && PLATFORM !== "twitter" && PLATFORM !== "facebook") { toast("请先选择要发布的文件", "err"); return; }
+    if (!files.length && !aiVideo && (PLATFORM === "twitter" || PLATFORM === "facebook") && !hasText) { toast(PLATFORM === "facebook" ? "请填写帖子文案或选择媒体文件" : "请填写推文文案或选择媒体文件", "err"); return; }
   }
   let body;
   try { body = publishFormPayload({ saveAsDraft }); }
@@ -14486,7 +14503,11 @@ async function addPublish(opts = {}) {
         $("pub-msg").textContent = "上传自定义封面…";
         coverPath = await uploadSingleCoverFile(coverSnap);
       }
-      const paths = PUB_UPLOAD_CACHE.paths;
+      let paths = PUB_UPLOAD_CACHE.paths;
+      if (aiVideo) {
+        const source = await api("/api/ai-video/jobs/" + aiVideo.id + "/publish-source?platform=" + aiVideo.platform);
+        paths = [source.path];
+      }
       await api("/api/publish", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, media_paths: paths, cover_path: coverPath, save_as_draft: saveAsDraft }),
@@ -14496,7 +14517,7 @@ async function addPublish(opts = {}) {
       try { unchanged = JSON.stringify(publishFormPayload({ saveAsDraft })) === JSON.stringify(body) &&
           Array.from($("pub-files").files).length === files.length &&
           Array.from($("pub-files").files).every((file, index) => file === files[index]) &&
-          pubCoverFile === coverSnap; } catch (_) {}
+          (pubAiVideo?.platform === PLATFORM ? pubAiVideo : null) === aiVideo && pubCoverFile === coverSnap; } catch (_) {}
       if (unchanged) {
         pubFilesClear(); pubCoverClear();
         $("pub-title").value = ""; $("pub-desc").value = ""; $("pub-topics").value = ""; $("pub-when").value = "";
@@ -15302,9 +15323,9 @@ async function submitRepost(opts = {}) {
 }
 
 const AI_VIDEO_MODES = { text_to_video: "文生视频", image_to_video: "图生视频" };
-const AI_VIDEO_JOB_LABEL = { queued: "排队中", generating: "生成中", ready: "已生成", failed: "生成失败", unavailable: "成片不可用", uncertain: "结果确认中" };
-const AI_VIDEO_PILL = { queued: "pending", generating: "downloading", ready: "done", failed: "failed", unavailable: "failed", uncertain: "downloading" };
-const AI_VIDEO_LEDGER = { credit: "测试入账", freeze: "冻结", consume: "消耗", release: "解冻", refund: "返还" };
+const AI_VIDEO_JOB_LABEL = { queued: "排队中", generating: "生成中", delivery: "等待本机保存", review: "等待运营核对", ready: "已生成", failed: "生成失败", unavailable: "成片不可用", uncertain: "结果确认中" };
+const AI_VIDEO_PILL = { queued: "pending", generating: "downloading", delivery: "downloading", review: "downloading", ready: "done", failed: "failed", unavailable: "failed", uncertain: "downloading" };
+const AI_VIDEO_LEDGER = { credit: "积分入账", reversal: "冲正", freeze: "冻结", consume: "消耗", release: "解冻", refund: "返还" };
 
 const AiVideo = (() => {
   const base = "/api/ai-video";
@@ -15312,16 +15333,19 @@ const AiVideo = (() => {
   let platform = "", data = null, selected = "", loadSerial = 0, assetRequest = 0;
   const playbackErrors = new Set();
   let rechecking = false;
+  const downloading = new Set();
   let pendingGeneration = false, pendingPublication = false, publication = null;
   const active = () => CURRENT_TAB === "ai-video" && !GLOBAL_MODE;
   const input = () => {
     if (!drafts.has(platform)) drafts.set(platform, {
-      mode: "text_to_video", description: "", prompt: "", file: null, url: "", optimization: "", retryId: "",
-      inputSerial: 0, editSerial: 0, optimizeSerial: 0, optimizing: false, optState: "", message: "",
+      mode: "text_to_video", duration: 5, description: "", prompt: "", file: null, url: "", optimization: "", retryId: "",
+      inputSerial: 0, restoring: false, editSerial: 0, optimizeSerial: 0, optimizing: false, optState: "", message: "",
     });
     return drafts.get(platform);
   };
   const job = () => data?.jobs.find(row => row.id === selected);
+  const quote = () => data?.quotes?.[input().duration] ?? data?.quote_points;
+  const specText = spec => spec ? [spec.ratio, spec.duration + " 秒", spec.resolution, "MP4"].filter(Boolean).join(" · ") : "";
   const text = (id, value) => { $(id).textContent = value; };
   const message = value => {
     input().message = value;
@@ -15336,12 +15360,20 @@ const AiVideo = (() => {
     text("av-description-hint", isImage ? "有想要的镜头或动作，可以补充在这里。" : "用自己的话描述想要的画面。");
     text("av-optimize", draft.optimizing ? "优化中…" : isImage ? "提交素材" : "提交描述");
     text("av-opt-state", draft.optState);
-    text("av-message", draft.message || data?.reason || "");
+    text("av-message", draft.message || (data?.submission_pending ? "提交结果待确认，恢复联网后继续。" : data?.submission_error) || data?.reason || "");
     $("av-description").value = draft.description;
     $("av-prompt").value = draft.prompt;
-    $("av-optimize").disabled = !data?.enabled;
-    $("av-generate").disabled = !data?.generation_available || !draft.optimization || !draft.prompt.trim() || pendingGeneration;
-    $("av-new").disabled = pendingGeneration;
+    $("av-duration").value = String(draft.duration);
+    $("av-duration").disabled = !data?.managed || pendingGeneration;
+    text("av-spec", data?.test ? "9:16 竖屏 · 720p · MP4" : "9:16 竖屏 · 1080P · MP4");
+    text("av-quote", quote() ? quote() + " 积分" : "—");
+    text("av-price", quote() ? "(¥" + Number(quote()).toFixed(2) + ")" : "");
+    for (const id of ["av-description", "av-prompt", "av-image", "av-mode-text", "av-mode-image"]) {
+      $(id).disabled = draft.restoring;
+    }
+    $("av-optimize").disabled = !data?.enabled || draft.restoring;
+    $("av-generate").disabled = !data?.generation_available || !quote() || data?.submission_pending || !draft.optimization || !draft.prompt.trim() || pendingGeneration || draft.restoring;
+    $("av-new").disabled = pendingGeneration || draft.restoring;
     text("av-generate", draft.retryId ? "确认重新生成" : "生成视频");
     const crop = $("av-crop");
     if (draft.url) {
@@ -15355,18 +15387,17 @@ const AiVideo = (() => {
   function renderJobs(rows, id) {
     setHtmlIfChanged($(id), rows.map(row => {
       const amount = { consume: "已扣 ", release: "已解冻 ", refunded: "已返还 ", frozen: "冻结 " }[row.billing] || "冻结 ";
-      return `<tr><td><b>${esc(row.title)}</b></td><td>${AI_VIDEO_MODES[row.mode]}</td>
+      return `<tr><td><b>${esc(row.title)}</b><div class="mut">${esc(specText(row.spec))}</div></td><td>${AI_VIDEO_MODES[row.mode]}</td>
         <td><span class="pill ${AI_VIDEO_PILL[row.status]}">${AI_VIDEO_JOB_LABEL[row.status]}</span><div class="mut">${esc(row.error)}</div></td>
-        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button>${["failed", "unavailable"].includes(row.status) ? `<button type="button" class="ghost sm" data-av-regenerate="${esc(row.id)}">重新生成</button>` : ""}</td></tr>`;
+        <td>${amount}${Number(row.points)}</td><td><button type="button" class="ghost sm av-link" data-av-job="${esc(row.id)}">${row.status === "ready" ? "查看" : "查看进度"}</button>${row.downloadable ? `<button type="button" class="ghost sm" data-av-download="${esc(row.id)}" ${downloading.has(row.id) ? "disabled" : ""}>下载视频</button>` : ""}${row.local_saved ? `<button type="button" class="ghost sm" data-av-reveal="${esc(row.id)}">打开文件位置</button>` : ""}${["failed", "unavailable"].includes(row.status) ? `<button type="button" class="ghost sm" data-av-regenerate="${esc(row.id)}">重新生成</button>` : ""}</td></tr>`;
     }).join("") || '<tr><td colspan="5" class="mut av-empty">暂无生成记录</td></tr>');
   }
 
   function render() {
     text("av-balance", data?.enabled ? data.available + " 积分" : "—");
-    text("av-quote", data?.enabled ? data.quote_points + " 积分" : "—");
-    text("av-price", data?.enabled ? "(¥" + Number(data.quote_points).toFixed(2) + ")" : "");
     $("av-test").hidden = !data?.test;
     $("av-ledger-open").disabled = !data?.enabled;
+    $("av-recharge").disabled = !data?.enabled;
     showForm();
     const rows = data?.jobs || [];
     renderJobs(rows.slice(0, 3), "av-recent-rows");
@@ -15376,6 +15407,11 @@ const AiVideo = (() => {
     status.className = "pill " + (publication ? pubStatusPill(publication) : "pending");
     status.textContent = publication ? pubStatusLabel(publication) : "未发布";
     text("av-preview-title", row?.title || "暂无成片");
+    text("av-preview-spec", specText(row?.spec));
+    text("av-local-status", row?.local_saved ? "已保存到本机" : "");
+    $("av-download").disabled = !row?.downloadable || downloading.has(row.id);
+    $("av-save-as").hidden = !row?.local_saved;
+    $("av-reveal").hidden = !row?.local_saved;
     text("av-empty-preview", row ? (row.error || AI_VIDEO_JOB_LABEL[row.status]) : "生成完成后可在这里预览");
     const ready = Boolean(row?.preview_url);
     $("av-empty-preview").hidden = ready;
@@ -15385,7 +15421,7 @@ const AiVideo = (() => {
     $("av-publish-open").disabled = !previewLoaded || playbackErrors.has(row?.id) || !data?.publish_available;
     $("av-retry-play").hidden = !(row && (row.status === "uncertain" || row.status === "ready" && playbackErrors.has(row.id)));
     $("av-retry-play").disabled = rechecking;
-    text("av-publish-label", publication?.status === "failed" ? "重试发布" : publication ? "查看发布" : "一键发布");
+    text("av-publish-label", publication?.status === "failed" ? "重试发布" : publication ? "查看发布" : data?.managed ? "前往发布" : "一键发布");
     if (ready && player.getAttribute("src") !== previewSource) {
       player.src = previewSource;
     } else if (!ready && player.hasAttribute("src")) {
@@ -15393,6 +15429,7 @@ const AiVideo = (() => {
       player.removeAttribute("src");
       player.load();
     }
+    showPlay();
   }
 
   async function refresh({ showError = false } = {}) {
@@ -15445,6 +15482,11 @@ const AiVideo = (() => {
     showForm();
   }
 
+  $("av-duration").onchange = event => {
+    input().duration = Number(event.target.value);
+    showForm();
+    refresh({showError: true});
+  };
   $("av-mode-text").onclick = () => setMode("text_to_video");
   $("av-mode-image").onclick = () => setMode("image_to_video");
   $("av-new").onclick = () => {
@@ -15531,17 +15573,18 @@ const AiVideo = (() => {
   $("av-generate").onclick = async event => {
     if (event.detail > 1) return;
     const draft = input(), pf = platform;
-    if (pendingGeneration || !draft.optimization || !data?.generation_available || !draft.prompt.trim()) return;
+    if (pendingGeneration || data?.submission_pending || !draft.optimization || !data?.generation_available || !quote() || !draft.prompt.trim()) return;
     pendingGeneration = true;
     message("");
     showForm();
     try {
       const result = await jsonPost("/jobs", {
-        platform: pf, optimization_id: draft.optimization, prompt: draft.prompt, quote_points: data.quote_points, retry_id: draft.retryId,
+        platform: pf, optimization_id: draft.optimization, prompt: draft.prompt, quote_points: quote(), duration: draft.duration, retry_id: draft.retryId,
       });
-      if (platform === pf) selected = result.id;
+      if (result.id && platform === pf) selected = result.id;
       draft.retryId = "";
-      draft.message = "已加入生成队列。";
+      if (data?.managed) draft.optimization = "";
+      draft.message = result.id ? "已加入生成队列。" : "";
     } catch (err) {
       draft.message = err.message;
     } finally {
@@ -15564,6 +15607,10 @@ const AiVideo = (() => {
     $(id).onclick = event => {
       const button = event.target.closest("[data-av-job]");
       if (button) openJob(button.dataset.avJob);
+      const download = event.target.closest("[data-av-download]");
+      if (download) downloadVideo(download.dataset.avDownload);
+      const reveal = event.target.closest("[data-av-reveal]");
+      if (reveal) revealVideo(reveal.dataset.avReveal);
       const retry = event.target.closest("[data-av-regenerate]");
       if (retry) restoreInputs(retry.dataset.avRegenerate).catch(err => message(err.message));
     };
@@ -15571,22 +15618,29 @@ const AiVideo = (() => {
 
   async function restoreInputs(id) {
     const pf = platform, draft = input(), serial = ++draft.inputSerial;
-    const original = await api(base + "/jobs/" + id + "/inputs");
-    let file = null;
-    if (original.reference_url) {
-      const response = await apiFetch(original.reference_url);
-      if (!response.ok) throw new Error("原参考图读取失败，请重试");
-      file = new File([await response.blob()], "原任务参考图.jpg", { type: "image/jpeg" });
+    draft.restoring = true;
+    showForm();
+    try {
+      const original = await api(base + "/jobs/" + id + "/inputs");
+      let file = null;
+      if (original.reference_url) {
+        const response = await apiFetch(original.reference_url);
+        if (!response.ok) throw new Error("原参考图读取失败，请重试");
+        file = new File([await response.blob()], "原任务参考图.jpg", { type: "image/jpeg" });
+      }
+      if (platform !== pf || draft.inputSerial !== serial) return;
+      if (draft.url) URL.revokeObjectURL(draft.url);
+      Object.assign(draft, { mode: original.mode, description: original.description,
+        prompt: original.prompt, duration: original.duration || 5, optimization: original.optimization_id, retryId: id,
+        file, url: file ? URL.createObjectURL(file) : "", optimizing: false,
+        optState: "已恢复原任务输入", message: "请核对输入和当前报价，点击确认重新生成后创建新任务。" });
+      draft.editSerial++;
+      openJob(id);
+      await refresh();
+    } finally {
+      if (draft.inputSerial === serial) draft.restoring = false;
+      if (active() && platform === pf) showForm();
     }
-    if (platform !== pf || draft.inputSerial !== serial) return;
-    if (draft.url) URL.revokeObjectURL(draft.url);
-    Object.assign(draft, { mode: original.mode, description: original.description,
-      prompt: original.prompt, optimization: original.optimization_id, retryId: id,
-      file, url: file ? URL.createObjectURL(file) : "", optimizing: false,
-      optState: "已恢复原任务输入", message: "请核对输入和当前报价，点击确认重新生成后创建新任务。" });
-    draft.editSerial++;
-    await refresh();
-    openJob(id);
   }
 
   async function recheckPlayback() {
@@ -15597,14 +15651,61 @@ const AiVideo = (() => {
     try {
       const result = await api(base + "/jobs/" + row.id + "/recheck", { method: "POST" });
       if (platform !== pf || selected !== row.id) return;
-      if (result.status === "ready") {
-        player.load();
-      }
-      message(result.status === "ready" ? "成片复查通过，请重试播放。" : "");
+      if ((result.status === "ready" || result.local_saved) && player.hasAttribute("src")) player.load();
+      message(result.local_saved || result.status === "ready" ? "成片已复查，可以重新播放。" : result.error || "");
       await refresh();
     } catch (err) { if (platform === pf) message(err.message); }
     finally { rechecking = false; if (active()) render(); }
   }
+
+  async function downloadVideo(id) {
+    const row = data?.jobs.find(item => item.id === id);
+    if (!row?.downloadable || downloading.has(id)) return;
+    if (row.local_saved) {
+      const link = document.createElement("a");
+      link.href = base + "/jobs/" + encodeURIComponent(id) + "/download";
+      link.download = "AiSpaceKit-" + id + ".mp4";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    const pf = platform;
+    downloading.add(id);
+    render();
+    try {
+      const result = await api(base + "/jobs/" + id + "/recheck", {method: "POST"});
+      if (active() && platform === pf) message(result.local_saved ? "已保存到本机" : result.error || "正在取回成片");
+    } catch (error) { if (active() && platform === pf) message(error.message); }
+    finally { downloading.delete(id); if (active()) refresh(); }
+  }
+  async function revealVideo(id) {
+    try {
+      await api(base + "/jobs/" + id + "/reveal", {
+        method: "POST", headers: {"X-CreatorHub-Local-Action": "reveal"},
+      });
+    }
+    catch (error) { message(error.message); }
+  }
+  $("av-download").onclick = () => { if (selected) downloadVideo(selected); };
+  $("av-save-as").onclick = async () => {
+    const row = job();
+    if (!row?.local_saved) return;
+    if (!window.showSaveFilePicker) return downloadVideo(row.id);
+    try {
+      const file = await window.showSaveFilePicker({
+        suggestedName: "AiSpaceKit-" + row.id + ".mp4",
+        types: [{description: "MP4 视频", accept: {"video/mp4": [".mp4"]}}],
+      });
+      const response = await apiFetch(base + "/jobs/" + row.id + "/download");
+      if (!response.ok || !response.body) throw new Error("本机成片不可用，请重试下载");
+      await response.body.pipeTo(await file.createWritable());
+      message("已另存视频");
+    } catch (error) {
+      if (error.name !== "AbortError") message(error.message);
+    }
+  };
+  $("av-reveal").onclick = () => { if (selected) revealVideo(selected); };
 
   const player = $("av-video"), play = $("av-play");
   $("av-stage").addEventListener("contextmenu", event => event.preventDefault());
@@ -15612,14 +15713,14 @@ const AiVideo = (() => {
   player.onloadeddata = () => {
     const row = job();
     const source = row?.preview_url ? row.preview_url + "?v=" + encodeURIComponent(row.updated_at) : "";
-    if (row?.status !== "ready" || player.getAttribute("src") !== source || player.readyState < 2) return;
+    if (!row?.local_saved || player.getAttribute("src") !== source || player.readyState < 2) return;
     playbackErrors.delete(row.id);
     render();
   };
   player.onerror = () => {
     if (!job()?.preview_url) return;
     playbackErrors.add(selected);
-    message("播放失败，请重试播放。服务端将复查原任务成片。");
+    message("播放失败，请重试播放。本机将复查原任务成片。");
     render();
   };
   play.onclick = async () => {
@@ -15630,8 +15731,9 @@ const AiVideo = (() => {
     play.setAttribute("aria-label", player.paused ? "播放" : "暂停");
     play.innerHTML = ic(player.paused ? "i-play" : "i-pause");
     play.classList.toggle("is-playing", !player.paused);
-    const remaining = player.currentTime && !player.ended ? Math.max(0, Math.ceil(5 - player.currentTime)) : 5;
-    text("av-time", "00:0" + remaining);
+    const duration = job()?.spec?.duration || 5;
+    const remaining = player.currentTime && !player.ended ? Math.max(0, Math.ceil(duration - player.currentTime)) : duration;
+    text("av-time", "00:" + String(remaining).padStart(2, "0"));
   };
   for (const event of ["play", "pause", "ended", "timeupdate", "emptied"]) player.addEventListener(event, showPlay);
 
@@ -15639,6 +15741,19 @@ const AiVideo = (() => {
     button.onclick = () => button.closest("dialog").close();
   }
 
+  $("av-recharge").onclick = () => {
+    text("av-contact", data?.contact || "请联系授权运营，并提供客户编号办理积分充值。");
+    text("av-customer", data?.customer_id || "—");
+    text("av-copy-status", "");
+    $("av-copy-customer").disabled = !data?.customer_id;
+    $("av-contact-dialog").showModal();
+  };
+  $("av-copy-customer").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(data.customer_id);
+      text("av-copy-status", "已复制客户编号");
+    } catch (_) { text("av-copy-status", "请手动选择并复制客户编号"); }
+  };
   $("av-ledger-open").onclick = async () => {
     const dialog = $("av-ledger-dialog");
     dialog.showModal();
@@ -15658,10 +15773,17 @@ const AiVideo = (() => {
   $("av-publish-open").onclick = async () => {
     const row = job(), pf = platform;
     if (!row?.preview_url || pendingPublication) return;
+    if (data?.managed) {
+      switchTab("publish", true);
+      window.CreatorHubWorkbench?.showSection("publish", "editor");
+      useAiVideoForPublish(row, pf);
+      return;
+    }
     const dialog = $("av-publish-dialog");
     const serial = ++assetRequest;
     publication = { id: row.id, platform: pf, retry: row.publication?.status === "failed" ? row.publication.id : "" };
     text("av-publish-title", row.title);
+    text("av-publish-spec", specText(row.spec));
     $("av-publish-form").reset();
     $("av-account").replaceChildren(new Option("请选择发布账号", ""));
     $("av-publish-submit").disabled = true;
@@ -15712,8 +15834,9 @@ const AiVideo = (() => {
   };
 
   setInterval(() => {
-    if (active() && data?.jobs.some(row => ["queued", "generating", "uncertain"].includes(row.status)
-        || ["queued", "submitted", "reviewing", "uncertain"].includes(row.publication?.status))) refresh();
+    if (active() && (data?.submission_pending || data?.jobs.some(row =>
+        row.local_recovering || ["queued", "generating", "uncertain", "delivery", "review"].includes(row.status)
+        || ["queued", "submitted", "reviewing", "uncertain"].includes(row.publication?.status)))) refresh();
   }, 2000);
 
   return { navigate, openJob };
