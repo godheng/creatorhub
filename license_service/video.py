@@ -23,6 +23,7 @@ PLATFORM = r"^(douyin|xhs|rednote|kuaishou|shipinhao|tiktok|bilibili|instagram|t
 KEY = r"^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$"
 TASK_ID = r"^[a-f0-9]{32}$"
 POLL_LIMIT = 50
+MAX_REFERENCE_BASE64_LENGTH = 25 * 1024 * 1024
 JOB_STATE = "j.id, j.status, j.error, j.duration, j.ratio, j.resolution, j.delivery_problem, j.updated"
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class JobInput(BaseModel):
     description: str = Field(max_length=4000)
     prompt: str = Field(min_length=1, max_length=8000)
     template_version: str = Field(max_length=128)
-    reference: str = Field(default="", max_length=4 * 1024 * 1024)
+    reference: str = Field(default="", max_length=MAX_REFERENCE_BASE64_LENGTH)
     duration: int
     quote_points: int | float = Field(gt=0, le=100000, multiple_of=0.5)
     retry_id: str = Field(default="", max_length=32)

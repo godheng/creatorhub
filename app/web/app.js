@@ -15634,8 +15634,8 @@ const AiVideo = (() => {
   $("av-image").onchange = event => {
     const draft = input(), file = event.target.files[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      message("请选择 10 MiB 以内的 JPG、PNG 或 WebP 静态图片");
+    if (file.size > 25 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      message("请选择 25 MiB 以内的 JPG、PNG 或 WebP 静态图片");
       event.target.value = "";
       return;
     }

@@ -36,7 +36,8 @@ PLATFORMS = frozenset(("douyin", "xhs", "rednote", "kuaishou", "shipinhao", "tik
 Mode = Literal["text_to_video", "image_to_video"]
 WIDTH, HEIGHT, SECONDS = 720, 1280, 5
 SPEC = {"width": WIDTH, "height": HEIGHT, "duration": SECONDS, "ratio": "9:16", "format": "mp4"}
-MAX_IMAGE = 10 * 1024 * 1024
+MAX_IMAGE = 25 * 1024 * 1024
+MAX_REFERENCE_PIXELS = 50_000_000
 GEN_ACTIVE = ("queued", "generating", "uncertain")
 PUB_ACTIVE = ("queued", "submitted", "reviewing", "uncertain")
 VISIBILITY = ("public", "friends", "private")
@@ -114,18 +115,23 @@ def normalize_reference(raw: bytes) -> bytes:
     if not raw:
         raise ValueError("参考图片为空，请重新选择")
     if len(raw) > MAX_IMAGE:
-        raise ValueError("参考图片不得超过 10 MiB")
+        raise ValueError(f"参考图片不得超过 {MAX_IMAGE // (1024 * 1024)} MiB")
     validate_media_size("image", len(raw), len(raw))
     try:
         with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as original:
-            if getattr(original, "n_frames", 1) != 1 or original.width * original.height > 24_000_000:
-                raise ValueError("请选择 2400 万像素以内的静态参考图")
-            image = ImageOps.exif_transpose(original).convert("RGB")
+            if getattr(original, "n_frames", 1) != 1:
+                raise ValueError("请选择 JPG、PNG 或 WebP 静态参考图")
+            if original.width * original.height > MAX_REFERENCE_PIXELS:
+                raise ValueError("请选择 5000 万像素以内的静态参考图")
+            ImageOps.exif_transpose(original, in_place=True)
+            image = original.convert("RGB")
             image = ImageOps.fit(image, (WIDTH, HEIGHT), Image.Resampling.LANCZOS)
             output = io.BytesIO()
             image.save(output, "JPEG", quality=90)
             return output.getvalue()
-    except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+    except Image.DecompressionBombError as exc:
+        raise ValueError("请选择 5000 万像素以内的静态参考图") from exc
+    except (OSError, UnidentifiedImageError) as exc:
         raise ValueError("请选择可读取的 JPG、PNG 或 WebP 静态图片") from exc
 
 

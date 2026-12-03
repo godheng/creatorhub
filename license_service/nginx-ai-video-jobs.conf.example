@@ -1,6 +1,6 @@
 # Include in the existing HTTPS server block for the license service.
 location = /v1/ai-video/jobs {
-    client_max_body_size 5m;
+    client_max_body_size 25m;
     proxy_pass http://127.0.0.1:8088;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

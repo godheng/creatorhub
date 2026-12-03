@@ -1,5 +1,6 @@
 """Offline contract tests for managed AI video, using real SQLite and FFmpeg."""
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -440,7 +441,26 @@ async def test_nginx_jobs_limit_accepts_local_reference_over_one_mib(env, rig, t
             print(f"reference_base64={encoded_size} request_body={len(payload)} create_status={status}")
             other = await http.post(origin + "/v1/ai-video/status", content=payload)
             assert other.status_code == 413 and "text/html" in other.headers["content-type"]
-            assert (await snapshot(client))["frozen"] == 7
+
+            # Exercise the cloud contract separately from the desktop's smaller JPEG output.
+            large_job = json.loads(payload)
+            jpeg = base64.b64decode(large_job["reference"])
+            app_segment = b"\xff\xef\xff\xff" + bytes(65_533)
+            large_job["reference"] = base64.b64encode(jpeg[:2] + app_segment * 268 + jpeg[2:]).decode("ascii")
+            large_job["optimization_id"] = "synthetic-large-reference"
+            maximum = 25 * 1024 * 1024
+            large_body = json.dumps(large_job).encode("utf-8")
+            assert 5 * 1024 * 1024 < len(large_body) < maximum
+            large_body = large_body.ljust(maximum, b" ")
+            job_url = origin + "/v1/ai-video/jobs"
+            create_headers = {**rig.ident, **headers(2), "Content-Type": "application/json"}
+            accepted = await http.post(job_url, content=large_body, headers=create_headers)
+            assert accepted.status_code == 202, accepted.text[:300]
+            assert accepted.json()["id"] != created.json()["id"]
+
+            over_limit = await http.post(job_url, content=large_body + b" ", headers=create_headers)
+            assert over_limit.status_code == 413
+            assert (await snapshot(client))["frozen"] == 14
             assert not rig.sim.requests
     finally:
         proxy.terminate()
