@@ -198,7 +198,7 @@ def generate(body: GenerationIn, request: Request):
                 raise HTTPException(404, "请先在当前平台提交描述或素材")
             if body.retry_id:
                 original = _job(session, body.retry_id, owner)
-                if original.status not in ("failed", "unavailable") or original.optimization_id != opt.id:
+                if original.status not in ("failed", "unavailable") or original.platform != body.platform:
                     raise HTTPException(409, "请先核对原任务结果，再重新生成")
             active = session.exec(select(VideoGeneration).where(
                 VideoGeneration.owner == owner, VideoGeneration.optimization_id == opt.id,
@@ -212,6 +212,7 @@ def generate(body: GenerationIn, request: Request):
                 raise HTTPException(409, "AI 视频积分不足")
             title = (opt.description or body.prompt.strip()).splitlines()[0][:30]
             task = VideoGeneration(owner=owner, platform=body.platform, optimization_id=opt.id,
+                                   retry_of=body.retry_id,
                                    mode=opt.mode, title=title, prompt=body.prompt,
                                    template_version=opt.template_version, model=cfg.video_model,
                                    points=cfg.quote_points)

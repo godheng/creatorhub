@@ -30,6 +30,7 @@ class VideoGeneration(SQLModel, table=True):
     owner: str = Field(index=True)
     platform: str
     optimization_id: str
+    retry_of: str = ""
     mode: str
     title: str
     prompt: str

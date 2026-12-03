@@ -15379,13 +15379,14 @@ const AiVideo = (() => {
     const ready = Boolean(row?.preview_url);
     $("av-empty-preview").hidden = ready;
     $("av-player").hidden = !ready;
-    $("av-publish-open").disabled = !ready || playbackErrors.has(row?.id);
+    const previewSource = ready ? row.preview_url + "?v=" + encodeURIComponent(row.updated_at) : "";
+    const previewLoaded = ready && player.getAttribute("src") === previewSource && player.readyState >= 2;
+    $("av-publish-open").disabled = !previewLoaded || playbackErrors.has(row?.id) || !data?.publish_available;
     $("av-retry-play").hidden = !(row && (row.status === "uncertain" || row.status === "ready" && playbackErrors.has(row.id)));
     $("av-retry-play").disabled = rechecking;
     text("av-publish-label", publication?.status === "failed" ? "重试发布" : publication ? "查看发布" : "一键发布");
-      const player = $("av-video");
-    if (ready && player.getAttribute("src") !== row.preview_url) {
-      player.src = row.preview_url;
+    if (ready && player.getAttribute("src") !== previewSource) {
+      player.src = previewSource;
     } else if (!ready && player.hasAttribute("src")) {
       player.pause();
       player.removeAttribute("src");
@@ -15588,7 +15589,6 @@ const AiVideo = (() => {
       const result = await api(base + "/jobs/" + row.id + "/recheck", { method: "POST" });
       if (platform !== pf || selected !== row.id) return;
       if (result.status === "ready") {
-        playbackErrors.delete(row.id);
         player.load();
       }
       message(result.status === "ready" ? "成片复查通过，请重试播放。" : "");
@@ -15600,6 +15600,13 @@ const AiVideo = (() => {
   const player = $("av-video"), play = $("av-play");
   $("av-stage").addEventListener("contextmenu", event => event.preventDefault());
   $("av-retry-play").onclick = recheckPlayback;
+  player.onloadeddata = () => {
+    const row = job();
+    const source = row?.preview_url ? row.preview_url + "?v=" + encodeURIComponent(row.updated_at) : "";
+    if (row?.status !== "ready" || player.getAttribute("src") !== source || player.readyState < 2) return;
+    playbackErrors.delete(row.id);
+    render();
+  };
   player.onerror = () => {
     if (!job()?.preview_url) return;
     playbackErrors.add(selected);

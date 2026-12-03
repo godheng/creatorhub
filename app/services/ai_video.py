@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 from collections import defaultdict
@@ -210,13 +211,18 @@ async def render_mock(task: VideoGeneration, reference: bytes) -> None:
 _asset_locks = defaultdict(threading.RLock)
 
 
+class AssetCheckPending(RuntimeError):
+    """The asset has no conclusive validation result yet."""
+
+
 def valid_asset(path: Path) -> bool:
     """Decode the entire MP4, including its final frames, before accepting it."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
-        raise RuntimeError("成片校验运行环境不可用，等待复查")
+        raise AssetCheckPending("成片校验运行环境不可用，等待复查")
     try:
-        if not path.is_file() or path.stat().st_size == 0:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
             return False
         with path.open("rb") as stream:
             if stream.read(12)[4:8] != b"ftyp":
@@ -227,19 +233,32 @@ def valid_asset(path: Path) -> bool:
             capture_output=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         report = result.stderr.decode("utf-8", errors="replace")
-        frames = re.findall(r" n:\s*\d+.*?pts_time:([\d.]+).*?fmt:(\w+).*?s:(\d+)x(\d+)", report)
+        if result.returncode:
+            temporary = ("permission denied", "resource temporarily unavailable", "input/output error",
+                         "cannot allocate memory", "too many open files", "sharing violation")
+            corrupt = ("invalid data", "moov atom not found", "error while decoding", "corrupt decoded frame")
+            if any(value in report.lower() for value in temporary) or not any(value in report.lower() for value in corrupt):
+                raise AssetCheckPending("成片暂时无法校验，等待复查")
+            return False
+        frames = re.findall(r" n:\s*\d+.*?pts_time:([\d.]+).*?fmt:(\w+).*?sar:(\d+)/(\d+).*?s:(\d+)x(\d+)", report)
         duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
         if result.returncode or not frames or not duration:
             return False
         seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
         return (abs(seconds - SECONDS) <= .1 and float(frames[-1][0]) >= 4.8
                 and all(fmt in ("yuv420p", "yuvj420p") and (int(w), int(h)) == (WIDTH, HEIGHT)
-                        for _, fmt, w, h in frames)
+                        and int(sar_d) > 0 and int(sar_n) > 0
+                        and int(w) * int(sar_n) * 16 == int(h) * int(sar_d) * 9
+                        for _, fmt, sar_n, sar_d, w, h in frames)
                 and "Video: h264" in report)
-    except OSError:
-        return False
+    except FileNotFoundError as exc:
+        if exc.filename == str(path) or exc.filename == path:
+            return False
+        raise AssetCheckPending("成片校验程序暂时无法启动，等待复查") from exc
+    except OSError as exc:
+        raise AssetCheckPending("成片暂时无法读取或校验，等待复查") from exc
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("成片校验超时，等待复查") from exc
+        raise AssetCheckPending("成片校验超时，等待复查") from exc
 
 
 def upstream_asset(task_id: str) -> Path:
@@ -255,9 +274,13 @@ def settle(task_id: str, status: str, error: str = "") -> None:
         task = session.get(VideoGeneration, task_id)
         if not task or task.status not in ("generating", "uncertain"):
             return
-        if status == "ready" and not valid_asset(asset_path(task.id)):
-            status, error = "uncertain", "成片校验未通过，正在取回原任务成片"
+        if status == "ready":
             task.upstream_status = "success"
+            try:
+                if not valid_asset(asset_path(task.id)):
+                    status, error = "uncertain", "成片校验未通过，正在取回原任务成片"
+            except AssetCheckPending as exc:
+                status, error = "uncertain", str(exc)
         settled = session.get(VideoLedgerEntry, task.id + ":settled")
         if settled and settled.kind == "consume" and status == "failed":
             return

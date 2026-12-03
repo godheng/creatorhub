@@ -133,6 +133,19 @@ async def test_ai_video_desktop(env, tmp_path):
             await page.locator("#av-play").click()
             assert not await panel.locator("a[download]").count()
             assert not await page.locator("#av-video").get_attribute("controls")
+            # A background recovery must reload media and clear the old error.
+            recovery_id = (await snapshot(client))["jobs"][0]["id"]
+            video.asset_path(recovery_id).write_bytes(b"temporarily broken local copy")
+            configure(test_recovery_result="uncertain")
+            await page.locator("#av-video").dispatch_event("error")
+            await page.locator("#av-retry-play").click()
+            await expect(page.locator("#av-empty-preview")).to_contain_text("核对")
+            await expect(page.locator("#av-publish-open")).to_be_disabled()
+            configure(test_recovery_result="available")
+            await expect(page.locator("#av-publish-open")).to_be_enabled(timeout=20000)
+            await page.wait_for_function("document.querySelector('#av-video').readyState >= 2")
+            await expect(page.locator("#av-retry-play")).to_be_hidden()
+            await page.screenshot(path=output / "05-后台恢复自动开放发布.png", full_page=True)
             before = len(outbound)
             with_requests = []
             page.on("request", lambda req: with_requests.append(req.url) if "/api/ai-video/" in req.url else None)
@@ -196,8 +209,18 @@ async def test_ai_video_desktop(env, tmp_path):
             await expect(page.locator("#av-quote")).to_have_text("7 积分")
             assert len((await snapshot(client))["jobs"]) == before_retry
             await expect(page.locator("#av-generate")).to_have_text("确认重新生成")
-            await page.locator("#av-generate").click()
+            await page.locator("#av-optimize").click()
+            await expect(page.locator("#av-opt-state")).to_have_text("● 已优化")
+            await page.locator("#av-prompt").fill("重新优化后再次编辑的最终提示词")
+            await page.locator("#av-generate").dblclick()
             await expect(page.locator("#av-recent-rows tr").first).to_contain_text("已生成", timeout=20000)
+            assert len((await snapshot(client))["jobs"]) == before_retry + 1
+            current_id = (await snapshot(client))["jobs"][0]["id"]
+            from app.db import get_session
+            from app.ai_video_models import VideoGeneration
+            with get_session() as session:
+                generated = session.get(VideoGeneration, current_id)
+                assert generated.prompt == "重新优化后再次编辑的最终提示词" and generated.points == 7
             await page.wait_for_function("document.querySelector('#av-video').readyState >= 2")
             current = (await snapshot(client))["jobs"][0]["id"]
             video.asset_path(current).write_bytes(b"broken after settlement")
