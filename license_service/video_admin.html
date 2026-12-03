@@ -124,7 +124,7 @@
         const upstream = prompt('输入在优云后台确认的原任务编号');
         if (upstream?.trim()) await review(data.customer_id, job.id, upstream.trim());
       });
-      if (['uncertain', 'review', 'delivery'].includes(job.status) ||
+      if (['review', 'delivery'].includes(job.status) ||
           job.status === 'ready' && job.delivery_problem) {
         action(cell, '确认无法取回', () => review(data.customer_id, job.id, ''));
       }

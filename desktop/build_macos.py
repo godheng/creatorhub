@@ -19,7 +19,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.brand import PRODUCT_NAME
-from desktop.bundle_config import dependency_options, node_module_data
+from desktop.bundle_config import ai_video_data, dependency_options, node_module_data
 from desktop.release import version_key
 
 MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
@@ -89,7 +89,7 @@ def main():
                "--paths", str(ROOT), "--target-arch", args.arch,
                "--osx-bundle-identifier", "io.github.creatorhub.desktop"]
     command += dependency_options("macos")
-    for source, destination in ((ROOT / "config.example.yaml", "."), (ROOT / "LICENSE", "."),
+    for source, destination in ((ROOT / "config.example.yaml", "."), *ai_video_data(ROOT), (ROOT / "LICENSE", "."),
             (ROOT / "COMMERCIAL-NOTICE.txt", "."), node_module_data(ROOT),
             (ROOT / "desktop/web", "desktop/web"), (staging / "desktop-version.txt", "."),
             (staging / "build-runtime.json", "."), (staging / "desktop-guide", "desktop-guide")):

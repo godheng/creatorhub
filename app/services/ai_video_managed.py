@@ -62,8 +62,13 @@ def cloud(path, *, method="GET", body=None, key=None, identity=None):
     try:
         response = httpx.request(method, root + PREFIX + path, headers=headers, json=body,
                                  timeout=15, follow_redirects=False)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "AI 视频服务暂不可用，恢复后继续") from exc
+    if response.status_code == 413:
+        raise HTTPException(413, "参考图上传超过服务限制，请缩小或更换参考图后重试")
+    try:
         data = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
+    except ValueError as exc:
         raise HTTPException(503, "AI 视频服务暂不可用，恢复后继续") from exc
     if not response.is_success:
         detail = data.get("detail") if isinstance(data, dict) else None
@@ -133,7 +138,7 @@ def post_outbox(key, owner, body, identity):
         try:
             receipt = cloud("/jobs", method="POST", body=body, key=key, identity=identity)
         except HTTPException as exc:
-            if exc.status_code not in {400, 404, 409, 422}:
+            if exc.status_code not in {400, 404, 409, 413, 422}:
                 return {"id": "", "status": "submission_pending"}
             row.error, row.error_status = exc.detail, exc.status_code
             session.commit()

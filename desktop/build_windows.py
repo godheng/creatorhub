@@ -10,7 +10,7 @@ from importlib.metadata import version as package_version
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from preview.build_preview import build_guide
-from desktop.bundle_config import dependency_options, node_module_data
+from desktop.bundle_config import ai_video_data, dependency_options, node_module_data
 from desktop.installer_assets import write_installer_assets
 
 
@@ -55,8 +55,7 @@ def main():
     if not (ROOT / "desktop" / "web" / "index.html").exists():
         raise SystemExit("Build the desktop renderer first: npm run build:desktop")
     for source, destination in ((ROOT / "config.example.yaml", "."),
-                                (ROOT / "video-prompt-templates.example.yaml", "."),
-                                (ROOT / "guide/ai-video-phase1.md", "guide"),
+                                *ai_video_data(ROOT),
                                 (ROOT / "LICENSE", "."),
                                 (ROOT / "COMMERCIAL-NOTICE.txt", "."),
                                 (ROOT / "app/brand.json", "app"),

@@ -12,7 +12,7 @@ import uvicorn
 from app.main import app
 from app.services import ai_video_managed as managed
 from test_ai_video import env, image_bytes, snapshot
-from test_ai_video_managed import rig, make_media
+from test_ai_video_managed import rig, make_media, reject_create_at_proxy
 
 
 @pytest.mark.asyncio
@@ -97,6 +97,16 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await page.locator("#av-description").fill("第一条")
             await page.locator("#av-optimize").click()
             await expect(page.locator("#av-prompt")).to_have_value(re.compile("第一条"))
+            with monkeypatch.context() as proxy:
+                attempts = reject_create_at_proxy(rig, proxy, b"<html>Request Entity Too Large</html>", "text/html")
+                await page.locator("#av-generate").click()
+                await expect(page.locator("#av-message")).to_contain_text("缩小或更换参考图", timeout=5000)
+                await expect(page.locator("#av-description")).to_have_value("第一条")
+                await expect(page.locator("#av-prompt")).to_have_value(re.compile("第一条"))
+                await expect(page.locator("#av-crop")).to_be_visible()
+                await asyncio.to_thread(managed.step)
+                assert len(attempts) == 1
+                assert (await snapshot(client))["frozen"] == 0
             await page.locator("#av-prompt").fill("最终的提示词")
             async with page.expect_response(lambda response: urlsplit(response.url).path == "/api/ai-video/jobs") as submitted:
                 await page.locator("#av-generate").click()
@@ -136,6 +146,7 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await page.locator("#av-publish-open").click()
             await expect(page.locator("#pub-filelist")).to_contain_text("本机 AI 视频")
             assert (await client.get(f"/api/ai-video/jobs/{task}/publish-source?platform=douyin")).json()["path"] == str(canonical)
+            await expect(page.locator("#pub-filelist")).to_contain_text("内容由 AI 生成")
             await page.locator('.navitem[data-tab="ai-video"]').click()
             rig.sim.status = "failed"
             await page.locator("#av-mode-text").click()
@@ -175,6 +186,48 @@ async def test_managed_desktop(env, rig, tmp_path, monkeypatch):
             await expect(page.locator("#av-record-rows tr")).to_have_count(20)
             assert await page.locator("#av-record-rows [data-av-job]").evaluate_all("els => els.map(el => el.dataset.avJob)") == first
             assert not errors, errors
+            # Exercise the same handoff against the Bilibili form with local API stubs.
+            sent = []
+            source_reads = []
+
+            async def mock_publish(route):
+                if route.request.method != "POST":
+                    return await route.continue_()
+                sent.append(route.request.post_data_json)
+                await route.fulfill(json={"id": 321})
+
+            async def mock_source(route):
+                source_reads.append(route.request.url)
+                await route.fulfill(json={"path": str(canonical)})
+
+            await page.route("**/api/publish", mock_publish)
+            await page.route("**/publish-source?platform=bilibili", mock_source)
+            await page.evaluate("""row => {
+                switchPlatform("bilibili");
+                switchTab("publish", true);
+                useAiVideoForPublish(row, "bilibili");
+            }""", {"id": task, "title": "模拟 B 站成片"}, isolated_context=False)
+            await expect(page.locator("#pub-type")).to_have_value("video")
+            await expect(page.locator("#pub-filelist")).to_contain_text("模拟 B 站成片")
+            declaration = page.locator("#pub-bili-statement")
+            await expect(declaration).to_have_value("1")
+            await page.evaluate("""() => {
+                const account = document.querySelector("#pub-acc");
+                account.append(new Option("模拟 B 站账号", "123"));
+                account.value = "123";
+            }""")
+            await page.locator("#pub-submit-btn").click()
+            await expect(page.locator("#uimodal")).to_be_visible()
+            assert not sent and not source_reads
+            await page.locator("#ui-actions").get_by_role("button", name="取消").click()
+            assert not sent and not source_reads
+            await expect(declaration).to_have_value("1")
+            await page.locator("#pub-submit-btn").click()
+            async with page.expect_response(lambda r: r.url.endswith("/api/publish") and r.request.method == "POST"):
+                await page.locator("#ui-ok").click()
+            assert len(source_reads) == 1 and len(sent) == 1
+            assert sent[0]["media_paths"] == [str(canonical)]
+            assert sent[0]["bili_options"]["creation_statement_id"] == 1
             await browser.close()
     finally:
         server.should_exit = True

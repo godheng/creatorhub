@@ -78,7 +78,7 @@ Sessions last eight hours, are memory-only, and expire on service restart. Mutat
 Creation request IDs persist without retaining plaintext codes. A repeated request is rejected with instructions to check the list; it never creates another license.
 
 ```powershell
-ssh -i G:\aws-server\aws-server.pem -N -L 8089:127.0.0.1:8089 ubuntu@ec2-3-38-149-16.ap-northeast-2.compute.amazonaws.com
+ssh -i "PATH_TO_SSH_PRIVATE_KEY" -N -L 8089:127.0.0.1:8089 "SSH_USER@LICENSE_SSH_HOST"
 ```
 
 Open http://127.0.0.1:8089 in the administrator browser while SSH remains connected.
@@ -89,6 +89,82 @@ sudo systemctl stop aispace-license-admin
 sudo journalctl -u aispace-license-admin -n 100 --no-pager
 ```
 
-Before deployment, back up code and use SQLite's backup API for a consistent database backup.
-Migration adds a non-null empty-default `note` column and an `admin_requests` table, retaining old records and credentials.
-Rollback: stop the administrator unit and restore prior public code. The original public activation/check routes remain compatible with the added column. The old CLI create uses positional INSERT and is not compatible: retain the new explicit-column INSERT in core.py if creation via old CLI is required, or restore the database backup only if no post-backup writes need preservation. Do not overwrite signing.pem. Avoid database restore that discards subsequent licensing activity.
+## Commercial deployment and rollback
+
+Stage the reviewed commit in `/opt/aispace-license/releases/<full-commit-sha>` with its own `venv` and the dependencies from `license_service/requirements.txt`. Keep the current release directories and virtual environments available for rollback. Both units switch releases through `90-ai-video-release.conf` in their respective systemd drop-in directories. The public unit serves port 8088 and reads `/etc/aispace-license/ai-video.env`. The administrator unit binds to `127.0.0.1:8089`.
+
+Before changing the drop-ins, run the following in a root shell. Set `data_dir` to the live `LICENSE_DATA` directory if it differs from the default. Record the printed backup path in the deployment record.
+
+```sh
+set -eu
+umask 077
+data_dir=/var/lib/aispace-license
+install -d -m 0700 /var/backups/aispace-license
+backup_dir=$(mktemp -d /var/backups/aispace-license/pre-commercial-XXXXXXXX)
+for unit in aispace-license.service aispace-license-admin.service; do
+  release_dir=$(systemctl show "$unit" --property=WorkingDirectory --value)
+  test -d "$release_dir/license_service"
+  printf '%s\n' "$release_dir" > "$backup_dir/$unit.directory"
+  tar -C "$release_dir" -czf "$backup_dir/$unit-code.tar.gz" license_service
+  drop_in="/etc/systemd/system/$unit.d/90-ai-video-release.conf"
+  if [ -f "$drop_in" ]; then
+    cp -p -- "$drop_in" "$backup_dir/$unit.conf"
+  else
+    touch "$backup_dir/$unit.absent"
+  fi
+done
+python3 - "$data_dir/licenses.sqlite3" "$backup_dir/licenses.sqlite3" <<'PY'
+from pathlib import Path
+import sqlite3
+import sys
+
+source, destination = map(Path, sys.argv[1:])
+with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as live:
+    with sqlite3.connect(destination) as backup:
+        live.backup(backup)
+        if backup.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise SystemExit("SQLite backup failed quick_check")
+PY
+printf 'Backup saved at %s\n' "$backup_dir"
+```
+
+Set `WorkingDirectory` and `ExecStart` in each release drop-in to the staged release and its `venv`, preserving each unit's application, bind address and port. Run `systemctl daemon-reload` and restart both units. Verify their working directories, the local health checks below, and `/health` through the configured public HTTPS hostname. Verify administrator login over the SSH tunnel, then check an existing license, its linked customer balance and the three price tiers. The [AI video guide](../guide/ai-video-phase1.md) documents the pricing and operator workflow.
+
+If cutover checks fail, roll back both units from the pre-deployment snapshot. Run the following in a root shell with the recorded `backup_dir`. Keep the live SQLite database, signing key and service environment in place so that activation, recharge and ledger writes made after cutover are retained.
+
+```sh
+set -eu
+backup_dir=/var/backups/aispace-license/pre-commercial-REPLACE_WITH_RECORDED_SUFFIX
+for unit in aispace-license.service aispace-license-admin.service; do
+  release_dir=$(cat "$backup_dir/$unit.directory")
+  test -d "$release_dir/license_service"
+  if [ ! -f "$backup_dir/$unit.conf" ]; then
+    test -f "$backup_dir/$unit.absent"
+  fi
+done
+for unit in aispace-license.service aispace-license-admin.service; do
+  drop_in_dir="/etc/systemd/system/$unit.d"
+  drop_in="$drop_in_dir/90-ai-video-release.conf"
+  if [ -f "$backup_dir/$unit.conf" ]; then
+    install -d -m 0755 "$drop_in_dir"
+    cp -p -- "$backup_dir/$unit.conf" "$drop_in"
+  else
+    rm -f -- "$drop_in"
+  fi
+done
+systemctl daemon-reload
+systemctl restart aispace-license.service aispace-license-admin.service
+for unit in aispace-license.service aispace-license-admin.service; do
+  test "$(systemctl show "$unit" --property=WorkingDirectory --value)" = "$(cat "$backup_dir/$unit.directory")"
+done
+curl -fsS --retry 5 --retry-connrefused --max-time 5 http://127.0.0.1:8088/health
+curl -fsS --retry 5 --retry-connrefused --max-time 5 http://127.0.0.1:8089/ >/dev/null
+```
+
+After rollback, repeat the public HTTPS health check and administrator login check.
+
+## Nginx request limit for managed AI video
+
+Add the [AI video jobs location](nginx-ai-video-jobs.conf.example) inside the existing HTTPS `server` block. Keep the existing license service routes and proxy policy in place. The exact-match location allows 5 MiB for `/v1/ai-video/jobs`, including the 4 MiB Base64 limit and JSON overhead. Other paths retain their existing limits. If the site sets access controls or proxy options in a sibling location, apply those same settings to the exact-match location. [Nginx request body limit reference](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
+
+Validate the staged configuration with `nginx -t`. In an isolated environment, submit a locally accepted reference image whose Base64 representation exceeds 1 MiB. Verify that the creation request reaches the isolated service and a request of the same size to an unrelated path still gets the configured limit. The [AI video guide](../guide/ai-video-phase1.md) lists the acceptance commands. To roll back the proxy change, restore the previous configuration, run `nginx -t`, then reload Nginx.

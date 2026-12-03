@@ -1,13 +1,45 @@
 import json
 from io import BytesIO
 from pathlib import Path
+import shutil
 from unittest.mock import Mock
 
 import pytest
 
-from desktop import controller, updates
+from desktop import controller, launcher, updates
+from desktop.bundle_config import ai_video_data
 from desktop.build_ota_feed import build_ota_feed
 from desktop.update_helper import read_request, verify_installer
+
+
+def test_ai_video_bundle_resources_preserve_upgrade_configuration(tmp_path, monkeypatch):
+    from app.services import ai_video
+
+    resources = tmp_path / "installed"
+    resources.mkdir()
+    shutil.copy2(launcher.ROOT / "config.example.yaml", resources)
+    for source, directory in ai_video_data(launcher.ROOT):
+        target = resources / directory
+        target.mkdir(exist_ok=True)
+        shutil.copy2(source, target)
+    assert (resources / "guide/ai-video-phase1.md").is_file()
+    example = resources / "video-prompt-templates.example.yaml"
+    monkeypatch.setattr(launcher, "resources", lambda: resources)
+    home = tmp_path / "user-data"
+    launcher.prepare_home(home)
+    config = home / "config.yaml"
+    monkeypatch.setenv("CREATORHUB_CONFIG_PATH", str(config))
+    assert ai_video.settings().video_model == "off"
+    config.write_text("ai_video:\n  mode: commercial\n  template_path: custom.yaml\n", encoding="utf-8")
+    custom = home / "custom.yaml"
+    shutil.copy2(example, custom)
+    before = config.read_bytes(), custom.read_bytes()
+    launcher.prepare_home(home)
+    assert (config.read_bytes(), custom.read_bytes()) == before
+    assert ai_video.settings().mode == "commercial"
+    for mode in ("text_to_video", "image_to_video"):
+        version, template = ai_video.read_template(ai_video.settings(), mode)
+        assert version and template
 
 
 def test_ota_full_flow(tmp_path, monkeypatch):

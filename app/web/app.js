@@ -14278,18 +14278,35 @@ function onPubType() {
   syncPublishPlatformFields();
 }
 let pubAiVideo = null;
-function pubFilesClear() { pubAiVideo = null; pubFilesDT = new DataTransfer(); _pubSync(); }
+const BILI_AI_STATEMENT = "1";
+function clearPubAiVideo() {
+  if (pubAiVideo?.platform === "bilibili") {
+    const declaration = $("pub-bili-statement");
+    if (declaration.value === BILI_AI_STATEMENT) {
+      declaration.value = pubAiVideo.previousDeclaration;
+      declaration._csSync?.();
+    }
+  }
+  pubAiVideo = null;
+}
+function pubFilesClear() { clearPubAiVideo(); pubFilesDT = new DataTransfer(); _pubSync(); }
 function useAiVideoForPublish(row, platform) {
   $("pub-type").value = "video";
   onPubType();
   pubAiVideo = {id: row.id, title: row.title, platform};
+  if (platform === "bilibili") {
+    const declaration = $("pub-bili-statement");
+    pubAiVideo.previousDeclaration = declaration.value;
+    declaration.value = BILI_AI_STATEMENT;
+    declaration._csSync?.();
+  }
   $("pub-title").value = row.title;
-  $("pub-msg").textContent = "已带入本机 AI 视频，请确认发布账号、文案和可见范围。";
+  $("pub-msg").textContent = "请核对发布账号、文案、可见范围和平台的 AI 声明。";
   renderPubFiles();
 }
 function _pubSync() { const inp = $("pub-files"); if (inp) inp.files = pubFilesDT.files; renderPubFiles(); }
 function pubAddFiles(files) {
-  if (files.length) pubAiVideo = null;
+  if (files.length) clearPubAiVideo();
   const isVideo = $("pub-type").value === "video";
   const ig = PLATFORM === "instagram", tw = PLATFORM === "twitter", fb = PLATFORM === "facebook";
   const maxItems = tw ? 4 : ig ? 10 : fb ? 20 : 18;
@@ -14312,7 +14329,7 @@ function renderPubFiles() {
   PUB_THUMB_URLS.forEach(url => URL.revokeObjectURL(url)); PUB_THUMB_URLS = [];
   const aiVideo = pubAiVideo?.platform === PLATFORM ? pubAiVideo : null;
   if (aiVideo) {
-    box.innerHTML = `<span class="fp-chip"><span class="fp-ph">${ic("i-play")}</span><span>${esc(aiVideo.title)} · 本机 AI 视频</span><button type="button" onclick="pubFilesClear()" aria-label="移除">${ic("i-x")}</button></span>`;
+    box.innerHTML = `<span class="fp-chip"><span class="fp-ph">${ic("i-play")}</span><span>${esc(aiVideo.title)} · 本机 AI 视频 · 内容由 AI 生成</span><button type="button" onclick="pubFilesClear()" aria-label="移除">${ic("i-x")}</button></span>`;
     globalThis.CreatorHubWorkbench?.previewUpdated?.();
     return;
   }
@@ -14473,9 +14490,21 @@ async function addPublish(opts = {}) {
   try { body = publishFormPayload({ saveAsDraft }); }
   catch (e) { $("pub-msg").textContent = e.message; toast(e.message, "err"); return; }
   const btn = evtBtn() || (saveAsDraft ? $("pub-draft-btn") : $("pub-submit-btn"));
+  if (aiVideo && body.bili_options && (body.bili_options.copyright !== 1 ||
+      body.bili_options.creation_statement_id !== Number(BILI_AI_STATEMENT))) {
+    toast("请选「自制」，并在创作声明中选择「含AI生成内容」", "err");
+    return;
+  }
   PUB_SUBMITTING = true;
-  $("pub-msg").textContent = files.length || coverSnap ? "上传中…" : "保存中…";
-  try { await withBusy(btn, saveAsDraft ? "暂存中" : "提交中", async () => {
+  try {
+    if (aiVideo && !saveAsDraft && !await uiConfirm({
+      title: "确认提交 AI 视频",
+      message: body.bili_options ? "创作声明已选「含AI生成内容」。确认提交此视频？"
+        : "此视频由 AI 生成。请按平台要求标注，确认后提交。",
+      okText: "确认提交",
+    })) return;
+    $("pub-msg").textContent = files.length || coverSnap ? "上传中…" : "保存中…";
+    await withBusy(btn, saveAsDraft ? "暂存中" : "提交中", async () => {
     try {
       if (!files.length) {
         PUB_UPLOAD_CACHE = { files: [], paths: [] };

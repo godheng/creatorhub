@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -102,6 +103,7 @@ class VideoService:
         self.store = store
         self.provider = provider or CompShare()
         self.prices = prices
+        self._poll_lock = threading.Lock()
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS video_customers (
@@ -339,6 +341,15 @@ class VideoService:
                        task=row["id"], actor=actor, reason=reason)
 
     def process_next(self):
+        # Keep an active worker from overlapping another local poll after the persisted lease expires.
+        if not self._poll_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._process_next()
+        finally:
+            self._poll_lock.release()
+
+    def _process_next(self):
         # Claim before outbound IO. A restarted worker reuses the persisted upstream key.
         if not self.provider.enabled:
             return False
@@ -352,11 +363,16 @@ class VideoService:
             """, (now,)).fetchone()
             if not row:
                 return False
-            db.execute("UPDATE video_jobs SET next_poll=?, first_attempt=COALESCE(first_attempt,?) WHERE id=?",
-                       (now + 60, now, row["id"]))
-        if not row["upstream_id"] and row["first_attempt"] is not None and now - row["first_attempt"] > 900:
-            self.record_poll(row, "uncertain", "提交结果待运营核对", delay=86400)
-            return True
+            if not row["upstream_id"] and row["first_attempt"] is not None and now - row["first_attempt"] > 900:
+                db.execute("""
+                    UPDATE video_jobs SET status='uncertain',error=?,updated=?,next_poll=? WHERE id=?
+                """, ("提交结果待运营核对，请关联原上游任务", now, now + 86400, row["id"]))
+                return True
+            # A create replay is in flight again, so review cannot attach another ID during this claim.
+            db.execute("""
+                UPDATE video_jobs SET next_poll=?, first_attempt=COALESCE(first_attempt,?),
+                    status=CASE WHEN COALESCE(upstream_id,'')='' THEN 'generating' ELSE status END WHERE id=?
+            """, (now + 60, now, row["id"]))
         try:
             if row["upstream_id"]:
                 result = self.provider.query(row["upstream_id"])
@@ -392,6 +408,7 @@ class VideoService:
             db.execute("BEGIN IMMEDIATE")
             row = self.job(db, previous["customer_id"], previous["id"],
                            "id, customer_id, points, status, upstream_id, upstream_status")
+            # A repeat create receipt or a result for a superseded upstream ID changes nothing.
             if (row["status"] not in {"queued", "generating", "uncertain"}
                     or row["upstream_id"] != previous["upstream_id"]):
                 return
@@ -417,17 +434,21 @@ class VideoService:
             row = self.job(db, owner, task_id)
             if row["status"] == "unavailable" and not body.upstream_id:
                 return self.summary(db, row)
-            if row["status"] not in {"uncertain", "delivery", "review", "ready"}:
-                raise HTTPException(409, "该任务目前不能人工核对")
             review = json.dumps({"actor": actor, "reason": reason, "at": self.store.clock()}, ensure_ascii=False)
             if body.upstream_id:
+                if body.upstream_id == row["upstream_id"]:
+                    return self.summary(db, row)
                 if row["status"] != "uncertain" or row["upstream_id"]:
-                    raise HTTPException(409, "此任务已经关联上游编号")
+                    raise HTTPException(409, "仅可为尚无上游编号的待核对任务关联原任务")
                 if db.execute("SELECT 1 FROM video_jobs WHERE upstream_id=?", (body.upstream_id,)).fetchone():
                     raise HTTPException(409, "该上游编号已关联另一个任务")
                 db.execute("UPDATE video_jobs SET upstream_id=?,next_poll=0,review=? WHERE id=?",
                            (body.upstream_id, review, task_id))
             else:
+                if row["status"] in {"queued", "generating", "uncertain"}:
+                    raise HTTPException(409, "上游结果尚未确认，须等待核对后处理积分")
+                if row["status"] not in {"delivery", "review", "ready"}:
+                    raise HTTPException(409, "该任务目前不能人工核对")
                 if row["status"] == "ready" and not row["delivery_problem"]:
                     raise HTTPException(409, "任务已成功交付，请先核对交付异常")
                 self.settle(db, row, "release", actor=actor, reason=reason)

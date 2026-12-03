@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ from test_ai_video import env, get, headers, optimize, snapshot
 
 PRICES = {5: 7, 10: 12, 15: 16}
 DIRECT_DOWNLOAD = media.download
+DESKTOP_CLOUD = managed.cloud
 
 
 class Simulator:
@@ -166,6 +168,221 @@ async def create_job(client, duration, *, number=1, image=False, price=None, opt
         "quote_points": PRICES[duration] if price is None else price,
         "prompt": "  edited exact prompt\n", "retry_id": retry_id,
     })
+
+
+def reject_create_at_proxy(rig, monkeypatch, body, content_type):
+    from urllib.parse import urlsplit
+
+    calls = []
+
+    def request(method, url, *, json, headers, **kwargs):
+        if url.startswith(compshare.HOST):
+            return rig.sim.request(method, url, json=json, headers=headers, **kwargs)
+        path = urlsplit(url).path
+        if method == "POST" and path == "/v1/ai-video/jobs":
+            calls.append(headers["Idempotency-Key"])
+            return httpx.Response(413, content=body, headers={"content-type": content_type})
+        return rig.public.request(method, url, json=json, headers=headers)
+
+    monkeypatch.setattr(managed, "cloud", DESKTOP_CLOUD)
+    monkeypatch.setattr(managed.httpx, "request", request)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "content_type"), [
+    (b"<html><h1>413 Request Entity Too Large</h1></html>", "text/html"),
+    (b'{"detail":"Payload Too Large"}', "application/json"),
+    (b"", "text/plain"),
+], ids=["html", "json", "empty"])
+async def test_proxy_413_stops_outbox_retries(env, rig, monkeypatch, body, content_type):
+    client, *_ = env
+    calls = reject_create_at_proxy(rig, monkeypatch, body, content_type)
+    opt = (await optimize(client, image=True)).json()["id"]
+    response = await create_job(client, 5, opt=opt)
+    for _ in range(2):
+        rig.now += 100
+        await asyncio.to_thread(managed.step)
+    replay = await create_job(client, 5, opt=opt)
+    assert len(calls) == 1
+    assert response.status_code == replay.status_code == 413
+    assert "缩小或更换参考图" in response.json()["detail"]
+    state = await snapshot(client)
+    assert not state["submission_pending"] and not state["jobs"]
+    assert (state["available"], state["frozen"]) == (200, 0)
+
+
+@pytest.mark.asyncio
+async def test_operator_cannot_release_during_unknown_create_replay(env, rig, monkeypatch):
+    import threading
+
+    from license_service.video import Review
+
+    client, *_ = env
+    task = (await create_job(client, 5)).json()["id"]
+    rig.sim.lost_once = True
+    rig.poll(count=1)
+    entered, resume = threading.Event(), threading.Event()
+
+    def delay_receipt(method, url, **kwargs):
+        response = rig.sim.request(method, url, **kwargs)
+        if method == "POST":
+            entered.set()
+            assert resume.wait(10)
+        return response
+
+    monkeypatch.setattr(compshare.httpx, "request", delay_receipt)
+    worker = asyncio.create_task(asyncio.to_thread(rig.video.process_next))
+    review = Review(operator="QA", reason="尝试退回原任务积分")
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        assert [request[0] for request in rig.sim.requests] == ["POST", "POST"]
+        with rig.store.connect() as db:
+            claimed = rig.video.job(db, rig.owner, task)
+        rig.now += 61
+        assert not rig.video.process_next()
+        with pytest.raises(HTTPException) as rejected:
+            rig.video.review(rig.owner, task, review)
+        assert rejected.value.status_code == 409
+        state = await snapshot(client)
+        assert (state["available"], state["frozen"]) == (193, 7)
+    finally:
+        resume.set()
+        await worker
+    with rig.store.connect() as db:
+        row = rig.video.job(db, rig.owner, task)
+        assert row["upstream_id"] == "upstream-" + row["upstream_key"]
+        assert row["status"] == "generating"
+    rig.video.record_poll(claimed, "generating", upstream_id=row["upstream_id"], delay=0)
+    assert [r[2]["Idempotency-Key"] for r in rig.sim.requests if r[0] == "POST"] == [row["upstream_key"]] * 2
+    assert len(rig.sim.jobs) == 1
+    rig.sim.status = "failed"
+    rig.poll()
+    for _ in range(2):
+        with pytest.raises(HTTPException) as terminal:
+            rig.video.review(rig.owner, task, review)
+        assert terminal.value.status_code == 409
+    assert [r["kind"] for r in await get(client, "/ledger")].count("release") == 1
+    assert (await snapshot(client))["available"] == 200
+
+
+@pytest.mark.asyncio
+async def test_unknown_create_after_retry_window_can_link_original(env, rig):
+    from license_service.video import Review
+
+    client, *_ = env
+    task = (await create_job(client, 5)).json()["id"]
+    rig.sim.lost_once = True
+    rig.poll(count=1)
+    rig.now += 901
+    assert rig.video.process_next()
+    assert not rig.video.process_next()
+    review = Review(operator="QA", reason="核对原任务")
+    with pytest.raises(HTTPException) as rejected:
+        rig.video.review(rig.owner, task, review)
+    assert rejected.value.status_code == 409
+    assert (await snapshot(client))["frozen"] == 7
+    upstream_id = next(iter(rig.sim.jobs.values()))[0]
+    receipt = review.model_copy(update={"upstream_id": upstream_id})
+    for _ in range(2):
+        assert rig.video.review(rig.owner, task, receipt)["status"] == "uncertain"
+    rig.sim.status = "failed"
+    rig.poll()
+    assert (await snapshot(client))["frozen"] == 0
+    assert [entry["kind"] for entry in await get(client, "/ledger")].count("release") == 1
+    assert [request[0] for request in rig.sim.requests] == ["POST", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_nginx_jobs_limit_accepts_local_reference_over_one_mib(env, rig, tmp_path, monkeypatch):
+    from io import BytesIO
+    import random
+    import socket
+
+    from PIL import Image
+    import uvicorn
+
+    nginx = os.environ.get("AISPACE_TEST_NGINX") or shutil.which("nginx")
+    if not nginx:
+        pytest.skip("Set AISPACE_TEST_NGINX to an nginx executable")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    service_port = listener.getsockname()[1]
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        proxy_port = free.getsockname()[1]
+    example = Path(__file__).resolve().parents[1] / "license_service/nginx-ai-video-jobs.conf.example"
+    location = example.read_text(encoding="utf-8").replace("127.0.0.1:8088", f"127.0.0.1:{service_port}")
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "nginx.conf").write_text(f"""
+        daemon off;
+        master_process off;
+        events {{}}
+        http {{
+            client_max_body_size 1m;
+            server {{
+                listen 127.0.0.1:{proxy_port};
+                {location}
+                location / {{ proxy_pass http://127.0.0.1:{service_port}; }}
+            }}
+        }}
+    """, encoding="utf-8")
+    command = [nginx, "-p", "./", "-c", "nginx.conf"]
+    subprocess.run([*command, "-t"], cwd=tmp_path, check=True, timeout=10)
+    server = uvicorn.Server(uvicorn.Config(rig.public.app, lifespan="off", log_level="warning"))
+    server_task = asyncio.create_task(server.serve(sockets=[listener]))
+    proxy = subprocess.Popen(command, cwd=tmp_path)
+    origin = f"http://127.0.0.1:{proxy_port}"
+    client, *_ = env
+    bridge = rig.bridge
+    submissions = []
+
+    def submit_through_proxy(path, *, method="GET", body=None, key=None, identity=None):
+        if path != "/jobs" or method != "POST":
+            return bridge(path, method=method, body=body, key=key, identity=identity)
+        with httpx.Client(trust_env=False) as http:
+            request = http.build_request(method, origin + "/v1/ai-video/jobs",
+                                         headers={**identity, "Idempotency-Key": key}, json=body)
+            response = http.send(request)
+        submissions.append((len(body["reference"]), request.content, response.status_code))
+        assert response.status_code == 202, response.text
+        return response.json()
+
+    monkeypatch.setattr(managed, "cloud", submit_through_proxy)
+    try:
+        async with httpx.AsyncClient(trust_env=False) as http:
+            async with asyncio.timeout(12):
+                while True:
+                    try:
+                        if (await http.get(origin + "/health")).status_code == 200:
+                            break
+                    except httpx.ConnectError:
+                        pass
+                    assert proxy.poll() is None
+                    await asyncio.sleep(.05)
+            pixels = random.Random(19).randbytes(720 * 1280 * 3)
+            image = Image.frombytes("RGB", (720, 1280), pixels)
+            raw = BytesIO()
+            image.save(raw, "PNG")
+            optimized = await client.post("/api/ai-video/optimize", data={
+                "platform": "douyin", "mode": "image_to_video", "description": "本机大图验收",
+            }, files={"image": ("large.png", raw.getvalue(), "image/png")})
+            assert optimized.status_code == 200, optimized.text
+            created = await create_job(client, 5, opt=optimized.json()["id"])
+            assert created.status_code == 202 and created.json()["id"]
+            [(encoded_size, payload, status)] = submissions
+            assert 1024**2 < encoded_size < 4 * 1024**2
+            print(f"reference_base64={encoded_size} request_body={len(payload)} create_status={status}")
+            other = await http.post(origin + "/v1/ai-video/status", content=payload)
+            assert other.status_code == 413 and "text/html" in other.headers["content-type"]
+            assert (await snapshot(client))["frozen"] == 7
+            assert not rig.sim.requests
+    finally:
+        proxy.terminate()
+        await asyncio.to_thread(proxy.wait, 10)
+        server.should_exit = True
+        await asyncio.wait_for(server_task, 6)
 
 
 @pytest.mark.asyncio
