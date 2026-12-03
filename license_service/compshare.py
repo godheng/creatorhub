@@ -60,7 +60,7 @@ class CompShare:
                             "image_url": {"url": f"data:image/jpeg;base64,{reference}"}})
         data = self._request("POST", CREATE, key=key, payload={
             "model": "MiniMax-H3", "content": content, **spec,
-            "aigc_watermark": True, "use_context_ir": False,
+            "aigc_watermark": False, "use_context_ir": False,
         })
         task_id = data.get("task_id")
         if not isinstance(task_id, str) or not task_id or len(task_id) > 128:
