@@ -710,7 +710,7 @@ async def test_duration_direct_delivery_and_single_settlement(env, rig, tmp_path
     assert job["status"] == "delivery" and not job["local_saved"]
     body = next(data for method, _, _, data in rig.sim.requests if method == "POST")
     assert {field: body[field] for field in ("duration", "resolution", "ratio")} == job["spec"]
-    assert body["model"] == "MiniMax-H3" and body["aigc_watermark"] and not body["use_context_ir"]
+    assert body["model"] == "MiniMax-H3" and body["aigc_watermark"] is False and not body["use_context_ir"]
     assert body["content"][0] == {"type": "text", "text": "  edited exact prompt\n"}
     assert len(body["content"]) == 1 + image
     if image:
