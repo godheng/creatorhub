@@ -16,6 +16,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -50,8 +51,67 @@ def prepare_home(home: Path) -> None:
     for name in ("logs", "backups", "runtime"):
         (home / name).mkdir(exist_ok=True)
     config = home / "config.yaml"
+    example = resources() / "config.example.yaml"
     if not config.exists():
-        shutil.copy2(resources() / "config.example.yaml", config)
+        shutil.copy2(example, config)
+    prepare_ai_video(config, example)
+
+
+def prepare_ai_video(config: Path, example: Path) -> None:
+    """Migrate the shipped off default and seed the prompt template once."""
+    import yaml
+
+    original = config.read_bytes()
+    try:
+        text = original.decode("utf-8")
+        settings = yaml.safe_load(text) or {}
+    except (UnicodeDecodeError, yaml.YAMLError):
+        return
+    if not isinstance(settings, dict):
+        return
+
+    defaults = yaml.safe_load(example.read_text(encoding="utf-8"))["ai_video"]
+    feature = settings.get("ai_video")
+    candidate = text
+    if "ai_video" not in settings:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        candidate += ("" if text.endswith("\n") else newline) + newline
+        candidate += yaml.safe_dump({"ai_video": defaults}, sort_keys=False).replace("\n", newline)
+    elif feature == {**defaults, "mode": False}:
+        # PyYAML parses the unquoted off in the old installer template as False.
+        legacy_mode = "  mode: off  # 授权服务上线并配置正式报价后设 commercial。"
+        if text.splitlines().count(legacy_mode) == 1:
+            candidate = text.replace(legacy_mode, "  mode: commercial", 1)
+
+    if candidate != text:
+        try:
+            migrated = yaml.safe_load(candidate)
+        except yaml.YAMLError:
+            return
+        if migrated != {**settings, "ai_video": defaults}:
+            return
+        with tempfile.NamedTemporaryFile(dir=config.parent, prefix=".config-ai-video-", delete=False) as stream:
+            staged = Path(stream.name)
+            stream.write(candidate.encode("utf-8"))
+        try:
+            if config.read_bytes() != original:
+                return
+            staged.replace(config)
+        finally:
+            staged.unlink(missing_ok=True)
+        feature = defaults
+
+    if isinstance(feature, dict) and feature.get("mode") == "commercial":
+        default_template = defaults["template_path"]
+        if feature.get("template_path", default_template) == default_template:
+            template = config.parent / default_template
+            if not template.exists():
+                content = (example.parent / "video-prompt-templates.example.yaml").read_bytes()
+                try:
+                    with template.open("xb") as stream:
+                        stream.write(content)
+                except FileExistsError:
+                    pass
 
 
 def snapshot(home: Path) -> Path:
