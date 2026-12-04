@@ -5,6 +5,7 @@ import shutil
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 from desktop import controller, launcher, updates
 from desktop.bundle_config import ai_video_data
@@ -29,7 +30,9 @@ def test_ai_video_bundle_resources_preserve_upgrade_configuration(tmp_path, monk
     launcher.prepare_home(home)
     config = home / "config.yaml"
     monkeypatch.setenv("CREATORHUB_CONFIG_PATH", str(config))
+    assert ai_video.settings().mode == "commercial"
     assert ai_video.settings().video_model == "off"
+    assert (home / "video-prompt-templates.yaml").read_bytes() == example.read_bytes()
     config.write_text("ai_video:\n  mode: commercial\n  template_path: custom.yaml\n", encoding="utf-8")
     custom = home / "custom.yaml"
     shutil.copy2(example, custom)
@@ -40,6 +43,37 @@ def test_ai_video_bundle_resources_preserve_upgrade_configuration(tmp_path, monk
     for mode in ("text_to_video", "image_to_video"):
         version, template = ai_video.read_template(ai_video.settings(), mode)
         assert version and template
+
+
+@pytest.mark.parametrize("ai_video_config,expected_mode", [
+    ("", "commercial"),
+    ("ai_video:\n  mode: off  # 授权服务上线并配置正式报价后设 commercial。\n"
+     "  optimizer: assistant\n  assistant_vision: false\n  template_path: video-prompt-templates.yaml\n", "commercial"),
+    ("ai_video:\n  mode: off  # 用户关闭\n", "off"),
+    ("ai_video:\n  mode: test\n  optimizer: mock\n", "test"),
+])
+def test_ai_video_startup_migrates_old_defaults_without_overwriting_preferences(tmp_path, ai_video_config, expected_mode):
+    config = tmp_path / "config.yaml"
+    other_settings = "# 用户自定义配置\nserver:\n  port: 8109\n"
+    before = (other_settings + ai_video_config).encode("utf-8")
+    config.write_bytes(before)
+
+    launcher.prepare_home(tmp_path)
+    migrated = config.read_bytes()
+    parsed = yaml.safe_load(migrated)
+    assert parsed["server"] == {"port": 8109}
+    assert migrated.startswith(other_settings.encode("utf-8"))
+    expected_value = False if expected_mode == "off" else expected_mode
+    assert parsed["ai_video"]["mode"] == expected_value
+    template = tmp_path / "video-prompt-templates.yaml"
+    if expected_mode == "commercial":
+        assert template.is_file()
+        user_template = b'version: my-edit\ntext_to_video: my prompt\nimage_to_video: my image prompt\n'
+        template.write_bytes(user_template)
+        launcher.prepare_home(tmp_path)
+        assert config.read_bytes() == migrated and template.read_bytes() == user_template
+    else:
+        assert migrated == before and not template.exists()
 
 
 def test_ota_full_flow(tmp_path, monkeypatch):

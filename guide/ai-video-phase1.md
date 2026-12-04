@@ -2,7 +2,7 @@
 
 ## 桌面端
 
-在应用数据目录的 `config.yaml` 中设置：
+新版客户端首次启动时默认启用商用 AI 视频。升级启动时会补齐缺失的 AI 视频配置，并迁移旧安装包未修改的默认关闭配置。商用配置示例如下。
 
 ```yaml
 ai_video:
@@ -12,7 +12,7 @@ ai_video:
   template_path: video-prompt-templates.yaml
 ```
 
-自定义配置位置由 `CREATORHUB_CONFIG_PATH` 指定。将 Windows 或 macOS 安装包资源里的 `video-prompt-templates.example.yaml` 复制到配置同级，命名为 `video-prompt-templates.yaml`。源码运行时从仓库根目录复制。升级时继续使用数据目录中的配置和自定义模板。替换正式模板时更新 `version`。每次优化会读取当前文件，沿用 AI 助手配置的渠道。确认该渠道支持图像输入后可以开启 `assistant_vision`。提示词优化不消耗 AI 视频积分。
+使用默认模板路径时，桌面启动器会在文件缺失时复制随包模板。源码运行时可从仓库根目录将 `video-prompt-templates.example.yaml` 复制到配置同级，命名为 `video-prompt-templates.yaml`。自定义配置位置由 `CREATORHUB_CONFIG_PATH` 指定。替换正式模板时更新 `version`。每次优化会读取当前文件，沿用 AI 助手配置的渠道。确认该渠道支持图像输入后可以开启 `assistant_vision`。提示词优化不消耗 AI 视频积分。
 
 服务默认使用设备授权 HTTPS 域名。只有授权环境单独配置视频入口时，才在桌面设置 `AISPACE_VIDEO_SERVICE_URL` 指向另一 HTTPS 域名。终端用户继续正常激活，无需配置优云 Key。生成前在工作台选择 5、10 或 15 秒，默认 5 秒。每笔记录保留确认的报价与规格。
 

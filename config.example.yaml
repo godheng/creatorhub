@@ -6,7 +6,7 @@ server:
 
 # AI 视频联调配置与提示词模板替换方式见 guide/ai-video-phase1.md。
 ai_video:
-  mode: off  # 授权服务上线并配置正式报价后设 commercial。
+  mode: commercial
   optimizer: assistant
   assistant_vision: false
   template_path: video-prompt-templates.yaml
