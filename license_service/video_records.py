@@ -11,8 +11,11 @@ from .video_lock import creation_guard
 
 class Reconcile(Review):
     request_id: str = Field(pattern=KEY)
-    action: str = Field(pattern=r'^(followup|close|release)$')
+    action: str = Field(pattern=r'^(followup|close|release|delivery_return)$')
     result: str = Field(pattern=r'^(investigating|platform_cost|released|no_charge)$')
+    confirmed_customer: str = ''
+    confirmed_points: float | None = None
+    confirmed_billing: str = ''
 
 
 def add_records(app, video, auth):
@@ -85,9 +88,11 @@ def add_records(app, video, auth):
             raise HTTPException(422, '操作人和核对依据必填')
         if body.action == 'close' and body.result == 'investigating':
             raise HTTPException(422, '请选择明确的可结案结果')
-        if body.action == 'release' and body.result != 'released':
+        if body.action in ('release', 'delivery_return') and body.result != 'released':
             raise HTTPException(422, '重试原解冻请选择确认积分释放')
-        fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+        # Preserve pre-upgrade request fingerprints for pending original operations.
+        excluded = {'confirmed_customer', 'confirmed_points', 'confirmed_billing'} if body.action != 'delivery_return' else set()
+        fingerprint = hashlib.sha256(body.model_dump_json(exclude=excluded).encode()).hexdigest()
         with creation_guard(video.store.path) as free:
             with video.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -103,6 +108,23 @@ def add_records(app, video, auth):
                     raise HTTPException(409, '任务已处理或无需人工核对，请刷新状态')
                 if body.action == 'close' and row['exception_kind'] == 'release_error' and video.state(db, row)['billing'] == 'frozen':
                     raise HTTPException(409, '原积分仍冻结，请先重试原解冻')
+                billing = video.state(db, row)['billing']
+                if body.action == 'close':
+                    if row['exception_kind'] == 'delivery_error' and not (
+                            row['status'] == 'unavailable' and billing in ('release', 'refunded')
+                            or row['status'] == 'ready' and not row['delivery_problem'] and billing == 'consume'):
+                        raise HTTPException(409, '交付异常尚未解决，请继续核查或确认原成片不可用并退回积分')
+                    if body.result == 'released' and billing not in ('release', 'refunded'):
+                        raise HTTPException(409, '原积分尚未释放或返还，请核对真实流水')
+                if body.action == 'delivery_return':
+                    if not free:
+                        raise HTTPException(409, '仍有创建或查询请求执行中')
+                    if row['exception_kind'] != 'delivery_error':
+                        raise HTTPException(409, '仅交付异常可确认原成片不可用')
+                    if (body.confirmed_customer != row['customer_id'] or body.confirmed_points != row['points']
+                            or body.confirmed_billing != billing):
+                        raise HTTPException(409, '客户、金额或积分状态已变化，请刷新并重新确认')
+                    video.return_delivery(db, row, actor, reason)
                 if body.action == 'release':
                     if not free:
                         raise HTTPException(409, '仍有创建或查询请求执行中')

@@ -520,6 +520,25 @@ class VideoService:
                 raise HTTPException(409, "仍有创建或查询请求执行中")
             return self._legacy_review(owner, task_id, body)
 
+    def return_delivery(self, db, row, actor, reason):
+        """Return only the original hold/settlement, inside the caller's transaction."""
+        if row['status'] not in {'delivery', 'review', 'ready'}:
+            raise HTTPException(409, '该任务目前不能人工核对')
+        if row['status'] == 'ready' and not row['delivery_problem']:
+            raise HTTPException(409, '任务已成功交付，请先核对交付异常')
+        self.settle(db, row, 'release', actor=actor, reason=reason)
+        settled = db.execute('SELECT kind,points FROM video_ledger WHERE id=?', (row['id'] + ':settled',)).fetchone()
+        if settled['kind'] == 'consume':
+            if not db.execute('SELECT 1 FROM video_ledger WHERE id=?', (row['id'] + ':refund',)).fetchone():
+                self.entry(db, row['customer_id'], row['id'] + ':refund', 'refund', settled['points'],
+                           settled['points'], 0, task=row['id'], actor=actor, reason=reason,
+                           reverses=row['id'] + ':settled')
+        review = json.dumps({'actor': actor, 'reason': reason, 'at': self.store.clock()}, ensure_ascii=False)
+        db.execute("""UPDATE video_jobs SET status='unavailable',error=?,review=?,updated=?,
+                   review_state='processed' WHERE id=?""",
+                   ('运营已核对，原任务成片无法取回，积分已退回', review, self.store.clock(), row['id']))
+        self.event(db, row['id'], 'legacy_review', review)
+
     def _legacy_review(self, owner, task_id, body):
         reason, actor = body.reason.strip(), body.operator.strip()
         if not reason or not actor:
@@ -540,22 +559,9 @@ class VideoService:
                 db.execute("UPDATE video_jobs SET upstream_id=?,next_poll=0,review=? WHERE id=?",
                            (body.upstream_id, review, task_id))
             else:
-                if row["status"] in {"queued", "generating", "uncertain"}:
-                    raise HTTPException(409, "上游结果尚未确认，须等待核对后处理积分")
-                if row["status"] not in {"delivery", "review", "ready"}:
-                    raise HTTPException(409, "该任务目前不能人工核对")
-                if row["status"] == "ready" and not row["delivery_problem"]:
-                    raise HTTPException(409, "任务已成功交付，请先核对交付异常")
-                self.settle(db, row, "release", actor=actor, reason=reason)
-                if row["status"] == "ready":
-                    self.entry(db, owner, task_id + ":refund", "refund", row["points"], row["points"], 0,
-                               task=task_id, actor=actor, reason=reason, reverses=task_id + ":settled")
-                db.execute("""
-                    UPDATE video_jobs SET status='unavailable',error=?,review=?,updated=? WHERE id=?
-                """, ("运营已核对，原任务成片无法取回，积分已退回", review, self.store.clock(), task_id))
-            if not body.upstream_id:
-                db.execute("UPDATE video_jobs SET review_state='processed' WHERE id=?", (task_id,))
-            self.event(db, task_id, "legacy_review", review)
+                self.return_delivery(db, row, actor, reason)
+            if body.upstream_id:
+                self.event(db, task_id, "legacy_review", review)
             return self.summary(db, self.job(db, owner, task_id))
 
     @asynccontextmanager

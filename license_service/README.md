@@ -191,7 +191,14 @@ Admin navigation is 客户余额 / 生成记录 / 异常核对. Records use serv
 stable timestamp/ID ordering and bounded pages. The shared drawer exposes task,
 delivery-report, ledger and reconciliation metadata; it does not expose prompts,
 reference images or a video library. An exception's follow-up/closure does not
-modify the ledger. Request IDs and payload fingerprints make admin retries
+modify the ledger. Unresolved delivery exceptions cannot be closed by declaring
+credits released. The shared drawer's explicit delivery-return action requires an
+operator, evidence and confirmation of customer, original task, amount and billing
+state. In one transaction it rechecks delivery eligibility, releases the original
+hold or refunds the original consume settlement once (`:refund` reverses
+`:settled`), then terminates the task and records the operation. Existing releases
+and refunds never add credits again; changed state requires a fresh confirmation.
+This is separate from retrying a failed automatic release. Request IDs and payload fingerprints make admin retries
 idempotent; uncertain responses are checked against the original operation history.
 Late receipts remain associated with the terminated task, create an exception,
 and never restart generation or charge the customer. Duplicate late receipts do

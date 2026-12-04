@@ -64,10 +64,19 @@ async def test_admin_v3(env, rig, tmp_path, monkeypatch):
             await page.locator('[data-tab="balances"]').click()
             await customer.get_by_role('button', name='生成记录', exact=True).click()
             await expect(page.locator('#record-table tbody tr')).to_have_count(3)
+            await page.locator('#clear-customer').click()
+            await expect(page.locator('#record-heading')).to_have_text('生成记录 · 全部客户')
+            await expect(page.locator('#record-scope')).to_have_text('查询范围：全部客户')
             await page.locator('#record-table tbody tr').filter(has_text=normal).get_by_role('button').click()
             await expect(page.locator('#reconcile-form')).to_be_hidden()
+            drawer_box = await page.locator('#task-drawer').bounding_box()
+            for column in (4, 5, 7):
+                box = await page.locator(f'#record-table th:nth-child({column})').bounding_box()
+                assert box['x'] + box['width'] <= drawer_box['x'], (column, box, drawer_box)
+            narrow_width = (await page.locator('#video-admin').bounding_box())['width']
             await page.screenshot(path=str(output / '02a-normal-readonly.png'), full_page=True)
             await page.locator('#task-close').click()
+            assert (await page.locator('#video-admin').bounding_box())['width'] > narrow_width
             await page.locator('#record-table tbody tr').filter(has_text=task).get_by_role('button').click()
             await expect(page.locator('#task-summary')).to_contain_text('已解冻')
             await expect(page.locator('#task-result')).to_have_value('')
@@ -153,6 +162,118 @@ async def test_admin_v3(env, rig, tmp_path, monkeypatch):
             await expect(page.locator('#record-message')).to_contain_text('读取失败')
             await page.screenshot(path=str(output / '07-load-failure.png'), full_page=True)
             assert not errors
+            await browser.close()
+    finally:
+        server.should_exit = True
+        await running
+        listener.close()
+
+
+@pytest.mark.asyncio
+async def test_delivery_drawer_layout_and_scope(env, rig, tmp_path):
+    client, *_ = env
+    task = (await create_job(client, 5)).json()['id']
+    rig.poll(1)
+    for key, (identifier, spec) in rig.sim.jobs.items():
+        rig.sim.jobs[key] = (identifier, {**spec, 'duration': 10})
+    rig.poll(1)
+    with rig.store.connect() as db:
+        db.execute('UPDATE video_customers SET note=? WHERE id=?', ('客户长备注' * 70, rig.owner))
+        db.execute('UPDATE video_jobs SET error=?,upstream_id=? WHERE id=?',
+                   ('LongErrorWithoutSpaces' * 60, 'long-upstream-' * 30, task))
+        for n in range(22):
+            row = dict(rig.video.job(db, rig.owner, task))
+            row.update(id=f'{n:032x}', request_key=f'scope-{n}', upstream_key=f'scope-{n}',
+                       upstream_id=None, exception_kind='', status='unavailable')
+            db.execute('INSERT INTO video_jobs (' + ','.join(row) + ') VALUES (' + ','.join('?' * len(row)) + ')', tuple(row.values()))
+    admin_client(rig, tmp_path)
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    origin = f'http://127.0.0.1:{listener.getsockname()[1]}'
+    server = uvicorn.Server(uvicorn.Config(create_admin_app(rig.store, tmp_path, rig.video), lifespan='off', log_level='warning'))
+    running = asyncio.create_task(server.serve(sockets=[listener]))
+    output = Path('output/playwright/admin-v3-fixes')
+    output.mkdir(parents=True, exist_ok=True)
+    try:
+        while not server.started:
+            await asyncio.sleep(.05)
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel='chrome', headless=True)
+            page = await browser.new_page(viewport={'width': 1536, 'height': 1100})
+            errors, queries = [], []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.on('request', lambda r: queries.append(r.url) if '/api/video/records?' in r.url else None)
+            await page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(origin) else r.abort())
+            await page.goto(origin)
+            await page.get_by_label('管理员密码').fill('isolated-password')
+            await page.get_by_role('button', name='登录', exact=True).click()
+            customer = page.locator('#video-customer-rows tr').filter(has_text=rig.owner)
+            await customer.get_by_role('button', name='生成记录', exact=True).click()
+            await page.locator('#record-next').click()
+            await expect(page.locator('#record-page')).to_contain_text('第 2 页')
+            await page.locator('#record-start').fill('2020-01-01')
+            await page.locator('#clear-customer').click()
+            await expect(page.locator('#record-heading')).to_have_text('生成记录 · 全部客户')
+            await expect(page.locator('#record-page')).to_contain_text('第 1 页')
+            await expect(page.locator('#record-start')).to_have_value('2020-01-01')
+            from urllib.parse import parse_qs, urlsplit
+            params = parse_qs(urlsplit(queries[-1]).query, keep_blank_values=True)
+            assert params['customer'] == [''] and params['page'] == ['1'] and 'start' in params
+            await page.locator('[data-tab="balances"]').click()
+            await customer.get_by_role('button', name='1 条异常', exact=True).click()
+            await expect(page.locator('#record-heading')).to_contain_text(rig.owner)
+            await expect(page.locator('#task-return')).to_be_visible()
+            await page.locator('#task-result').select_option('released')
+            await expect(page.locator('#task-finish')).to_be_disabled()
+            await page.locator('#task-operator').fill('浏览器验收')
+            await page.locator('#task-reason').fill('核实原成片规格错误，确认不可恢复')
+            metrics = []
+            for width in (1536, 1280):
+                await page.set_viewport_size({'width': width, 'height': 1100})
+                drawer = await page.locator('#task-drawer').bounding_box()
+                columns = []
+                for column in (4, 5, 7):
+                    box = await page.locator(f'#record-table th:nth-child({column})').bounding_box()
+                    assert box['x'] + box['width'] <= drawer['x']
+                    columns.append(box)
+                metrics.append({'viewport': width, 'drawer': drawer, 'columns': columns})
+                await page.locator('#task-drawer').evaluate('(e) => e.scrollTop = 0')
+                await page.screenshot(path=str(output / f'desktop-{width}.png'), full_page=False)
+            for width in (1536, 390):
+                await page.set_viewport_size({'width': width, 'height': 1100 if width == 1536 else 844})
+                await page.locator('#task-return').click()
+                await expect(page.locator('#release-confirm-text')).to_contain_text('实际退回：7')
+                box = await page.locator('#release-confirm').bounding_box()
+                assert box['x'] >= 0 and box['x'] + box['width'] <= width
+                assert await page.locator('#release-confirm-submit').is_visible()
+                assert await page.locator('#task-drawer').evaluate('(e) => e.scrollWidth <= e.clientWidth')
+                await page.screenshot(path=str(output / f'confirm-{width}.png'), full_page=False)
+                await page.locator('#release-cancel').click()
+            await page.locator('#task-close').click()
+            await expect(page.locator('#task-drawer')).to_be_hidden()
+            await expect(page.locator('#record-heading')).to_contain_text(rig.owner)
+            await page.locator('#record-table tbody button').click()
+            await page.locator('#task-result').select_option('released')
+            await page.locator('#task-operator').fill('浏览器验收')
+            await page.locator('#task-reason').fill('确认原成片不可恢复')
+            await page.locator('#task-return').click()
+            async def lose_financial_response(route):
+                await route.fetch()
+                await route.abort()
+            await page.route('**/operations', lose_financial_response, times=1)
+            await page.locator('#release-confirm-submit').click()
+            await expect(page.locator('#task-message')).to_contain_text('原操作已核实')
+            await expect(page.locator('#reconcile-form')).to_be_hidden()
+            await expect(page.locator('#task-summary')).to_contain_text('已解冻')
+            await page.screenshot(path=str(output / 'mobile-return-success.png'), full_page=False)
+            await page.locator('#task-close').click()
+            await page.set_viewport_size({'width': 1536, 'height': 1100})
+            await page.screenshot(path=str(output / 'closed-restored.png'), full_page=False)
+            import json
+            (output / 'layout-metrics.json').write_text(json.dumps(metrics, indent=2))
+            assert not errors
+            with rig.store.connect() as db:
+                assert db.execute("SELECT COUNT(*) FROM video_ledger WHERE task_id=? AND kind='release'", (task,)).fetchone()[0] == 1
             await browser.close()
     finally:
         server.should_exit = True

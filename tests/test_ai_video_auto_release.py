@@ -60,6 +60,122 @@ def admin_client(rig, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('billing', ['frozen', 'consume', 'release', 'refunded'])
+async def test_delivery_return_uses_original_ledger(env, rig, tmp_path, monkeypatch, billing):
+    client, *_ = env
+    monkeypatch.setitem(rig.video.prices, 5, 2.5)
+    task = (await create_job(client, 5)).json()['id']
+    rig.poll(1)
+    # Simulated provider accepted 5 seconds but delivered 10 seconds.
+    for key, (identifier, spec) in rig.sim.jobs.items():
+        rig.sim.jobs[key] = (identifier, {**spec, 'duration': 10})
+    rig.poll(1)
+    with rig.store.connect() as db:
+        row = rig.video.job(db, rig.owner, task)
+        assert row['status'] == 'review'
+        if billing != 'frozen':
+            rig.video.settle(db, row, 'release' if billing == 'release' else 'consume')
+        if billing == 'refunded':
+            rig.video.entry(db, rig.owner, task + ':refund', 'refund', 2.5, 2.5, 0,
+                            task=task, reverses=task + ':settled')
+    admin = admin_client(rig, tmp_path)
+    path = '/api/video/tasks/' + task
+    body = dict(request_id='delivery-followup-01', action='followup', result='investigating',
+                operator='QA', reason='核查原成片及原流水')
+    before = await get(client, '/ledger')
+    assert admin.post(path + '/operations', json=body).status_code == 200
+    # Older clients' outstanding requests must keep their original fingerprint.
+    from license_service.video import Review
+    legacy_json = {**Review(operator=body['operator'], reason=body['reason']).model_dump(),
+                   'request_id': body['request_id'], 'action': body['action'], 'result': body['result']}
+    legacy_fingerprint = hashlib.sha256(json.dumps(legacy_json, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    with rig.store.connect() as db:
+        assert db.execute('SELECT fingerprint FROM video_operations WHERE request_id=?', (body['request_id'],)).fetchone()[0] == legacy_fingerprint
+    assert admin.post(path + '/operations', json=body).json()['replayed']
+    assert await get(client, '/ledger') == before
+    assert admin.get(path).json()['review_state'] == 'pending'
+    for result in ('released', 'platform_cost', 'no_charge'):
+        assert admin.post(path + '/operations', json={**body, 'request_id': 'delivery-close-' + result,
+                         'action': 'close', 'result': result}).status_code == 409
+    assert admin.get('/api/video/records?exception=all').json()['total'] == 1
+    operation = {**body, 'request_id': 'delivery-return-01', 'action': 'delivery_return',
+                 'result': 'released', 'confirmed_customer': rig.owner,
+                 'confirmed_points': 2.5, 'confirmed_billing': billing}
+    assert admin.post(path + '/operations', json={**operation, 'confirmed_points': 10}).status_code == 409
+    with creation_guard(rig.store.path):
+        assert admin.post(path + '/operations', json=operation).status_code == 409
+    assert admin.post(path + '/operations', json=operation).status_code == 200
+    # Ignore the response and resend the exact request, then try a new request ID.
+    assert admin.post(path + '/operations', json=operation).json()['replayed']
+    assert admin.post(path + '/operations', json={**operation, 'request_id': 'delivery-return-02'}).status_code == 409
+    detail = admin.get(path).json()
+    assert detail['status'] == 'unavailable' and detail['review_state'] == 'processed'
+    assert detail['billing'] == ('release' if billing in ('frozen', 'release') else 'refunded')
+    assert len(detail['ledger']) == 2 + (billing in ('consume', 'refunded'))
+    with rig.store.connect() as db:
+        refund = db.execute('SELECT * FROM video_ledger WHERE id=?', (task + ':refund',)).fetchone()
+        if refund:
+            assert refund['reverses'] == task + ':settled'
+    assert (await snapshot(client))['frozen'] == 0
+    assert (await get(client, f'/jobs/{task}/inputs'))['prompt'].strip() == 'edited exact prompt'
+
+
+@pytest.mark.asyncio
+async def test_delivery_return_rechecks_state_and_rolls_back(env, rig, tmp_path, monkeypatch):
+    client, *_ = env
+    task = (await create_job(client, 5)).json()['id']
+    rig.poll(3)
+    with rig.store.connect() as db:
+        db.execute("UPDATE video_jobs SET delivery_problem='unreachable',exception_kind='delivery_error',review_state='pending' WHERE id=?", (task,))
+    admin = admin_client(rig, tmp_path)
+    path = '/api/video/tasks/' + task
+    body = dict(request_id='delivery-race-0001', action='delivery_return', result='released',
+                operator='QA', reason='确认不可恢复', confirmed_customer=rig.owner,
+                confirmed_points=7, confirmed_billing='frozen')
+    with rig.store.connect() as db:
+        rig.video.settle(db, rig.video.job(db, rig.owner, task), 'consume')
+        db.execute("UPDATE video_jobs SET status='ready',delivery_problem='' WHERE id=?", (task,))
+    before = await get(client, '/ledger')
+    assert admin.post(path + '/operations', json=body).status_code == 409
+    body['confirmed_billing'] = 'consume'
+    assert admin.post(path + '/operations', json=body).status_code == 409
+    with rig.store.connect() as db:
+        db.execute("UPDATE video_jobs SET delivery_problem='unreachable' WHERE id=?", (task,))
+    original = rig.video.event
+    monkeypatch.setattr(rig.video, 'event', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('audit unavailable')))
+    with pytest.raises(RuntimeError, match='audit unavailable'):
+        admin.post(path + '/operations', json=body)
+    assert await get(client, '/ledger') == before
+    assert admin.get(path).json()['review_state'] == 'pending'
+    monkeypatch.setattr(rig.video, 'event', original)
+    assert admin.post(path + '/operations', json=body).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_concurrent_delivery_returns_only_one_entry(env, rig, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    client, *_ = env
+    task = (await create_job(client, 5)).json()['id']
+    rig.poll(3)
+    with rig.store.connect() as db:
+        db.execute("UPDATE video_jobs SET exception_kind='delivery_error',review_state='pending',delivery_problem='unreachable' WHERE id=?", (task,))
+    admin = admin_client(rig, tmp_path)
+    path = '/api/video/tasks/' + task + '/operations'
+    body = dict(action='delivery_return', result='released', operator='QA', reason='确认不可恢复',
+                confirmed_customer=rig.owner, confirmed_points=7, confirmed_billing='frozen')
+    barrier = threading.Barrier(2)
+    def submit(number):
+        barrier.wait(timeout=5)
+        return admin.post(path, json={**body, 'request_id': f'concurrent-return-{number}'}).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, (1, 2)))
+    assert sorted(responses) == [200, 409]
+    with rig.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM video_ledger WHERE task_id=? AND kind='release'", (task,)).fetchone()[0] == 1
+        assert db.execute('SELECT COUNT(*) FROM video_operations WHERE task_id=?', (task,)).fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('image', [False, True])
 async def test_window_restart_late_and_regenerate(env, rig, tmp_path, image):
     client, *_ = env
