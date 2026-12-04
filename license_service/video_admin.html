@@ -1,5 +1,7 @@
 <section id="video-admin">
   <h2>AI 视频积分</h2>
+  <nav id="video-tabs" aria-label="AI 视频积分"><button data-tab="balances">客户余额</button><button data-tab="records">生成记录</button><button data-tab="exceptions">异常核对 <b id="exception-count">0</b></button></nav>
+  <div id="video-balances">
   <p>在客户余额列表中选择「查看 / 充值」，即可打开余额明细。</p>
   <div class="toolbar"><h3>客户余额</h3><button type="button" id="video-refresh-balances">刷新余额</button></div>
   <p id="video-customers-status" role="status"></p>
@@ -30,9 +32,7 @@
     <h3>积分流水</h3>
     <div class="table"><table><thead><tr><th>时间</th><th>类型</th><th>积分</th><th>操作人</th><th>原因</th><th>操作</th></tr></thead>
       <tbody id="video-ledger"></tbody></table></div>
-    <h3>任务核对</h3>
-    <div class="table"><table><thead><tr><th>应用任务</th><th>上游任务</th><th>状态</th><th>上游用量</th><th>操作</th></tr></thead>
-      <tbody id="video-jobs"></tbody></table></div>
+  </div>
   </div>
 </section>
 <script>
@@ -74,6 +74,8 @@
       list.replaceChildren();
       for (const customer of customers) {
         const cell = cells(list, [customer.customer_id, customer.note || '—', customer.available, customer.frozen]);
+        action(cell, '生成记录', () => window.videoRecords.open('records', customer.customer_id));
+        action(cell, customer.exceptions + ' 条异常', () => window.videoRecords.open('exceptions', customer.customer_id));
         action(cell, '查看 / 充值', async () => {
           await load(customer.customer_id);
           $('#video-detail').scrollIntoView({block: 'start'});
@@ -100,12 +102,11 @@
       $('#video-points').value = '';
       $('#video-reason').value = '';
     }
-    const ledger = $('#video-ledger'), jobs = $('#video-jobs');
+    const ledger = $('#video-ledger');
     ledger.replaceChildren();
-    jobs.replaceChildren();
     for (const entry of data.ledger) {
       const cell = cells(ledger, [new Date(entry.created_at).toLocaleString(), kinds[entry.kind],
-        entry.points, entry.actor, entry.reason + (entry.reverses ? ' · 原单 ' + entry.reverses : '')]);
+        entry.points + " · 可用 " + entry.available_delta + " / 冻结 " + entry.frozen_delta, entry.actor, entry.reason + (entry.reverses ? ' · 原单 ' + entry.reverses : '')]);
       if (entry.kind === 'credit' && !data.ledger.some(item => item.reverses === entry.id)) {
         action(cell, '冲正', async () => {
           const operator = value('#video-operator');
@@ -117,28 +118,6 @@
         });
       }
     }
-    for (const job of data.jobs) {
-      const cell = cells(jobs, [job.id, job.upstream_id || job.upstream_key,
-        [job.status, job.upstream_status, job.error, job.delivery_problem].filter(Boolean).join(' · '), job.usage]);
-      if (job.status === 'uncertain' && !job.upstream_id) action(cell, '关联原上游任务', async () => {
-        const upstream = prompt('输入在优云后台确认的原任务编号');
-        if (upstream?.trim()) await review(data.customer_id, job.id, upstream.trim());
-      });
-      if (['review', 'delivery'].includes(job.status) ||
-          job.status === 'ready' && job.delivery_problem) {
-        action(cell, '确认无法取回', () => review(data.customer_id, job.id, ''));
-      }
-    }
-  }
-  async function review(owner, id, upstream) {
-    const operator = value('#video-operator');
-    if (!operator) return say('请先填写操作人');
-    const reason = prompt('填写核对依据和原因');
-    if (!reason?.trim() || !confirm(upstream ? '确认关联此原上游任务？' : '确认原任务无法取回并退回积分？')) return;
-    await api(path(owner) + '/jobs/' + encode(id) + '/review', {operator, reason: reason.trim(), upstream_id: upstream});
-    await load(owner);
-    await loadCustomers();
-    say('已记录核对结果');
   }
   async function adjust(owner, body) {
     if (adjusting) return;
@@ -194,6 +173,58 @@
     }
   });
   $('#video-refresh-balances').onclick = loadCustomers;
+  window.videoRefreshCustomers = async () => { await loadCustomers(); if (current) await load(current); };
   loadCustomers();
+})();
+</script>
+
+<style>
+#video-admin [hidden],#task-drawer [hidden]{display:none!important}#video-admin{background:linear-gradient(120deg,#f5f5ff,#f3f6fb);margin-bottom:28px}#video-tabs{display:flex;gap:12px;border-bottom:1px solid #d3d6e5;margin-bottom:24px;padding-bottom:12px}#video-tabs button.active{background:#5030ed;color:white}#video-records select,#task-drawer select,textarea{font:inherit;padding:12px;border:1px solid #bbc0d2;border-radius:6px;background:white}#record-filters{display:grid;grid-template-columns:repeat(3,minmax(130px,1fr));gap:14px}#record-filters label{gap:5px}#record-table td{font-size:14px;overflow-wrap:anywhere;max-width:210px}#record-table tr:hover{background:#eeebff}#record-pager{display:flex;align-items:center;gap:16px;margin-top:18px}#task-drawer{position:fixed;right:0;top:0;height:100dvh;box-sizing:border-box;width:min(600px,100%);overflow:auto;background:white;box-shadow:-4px 0 24px #34326533;padding:28px;z-index:10}#task-drawer h2{display:flex;justify-content:space-between}#task-summary{white-space:pre-line;padding:18px;background:#eff9ef;border-radius:8px;line-height:1.8;overflow-wrap:anywhere}#task-content{overflow-wrap:anywhere}#task-drawer table td,#task-drawer table th{padding:9px;font-size:13px}#reconcile-form{display:grid;gap:16px}#reconcile-form label{gap:6px}#task-message{padding:14px;background:#eeeaff;white-space:pre-line}#exception-count{background:#5030ed;color:white;padding:2px 6px;border-radius:4px}.record-notice{padding:16px;background:#eeeaff;border-radius:8px;color:#44337c}@media(max-width:800px){#record-filters{grid-template-columns:1fr 1fr}}
+</style>
+<script>
+(() => {
+  const root=$('#video-admin');
+  const panel=document.createElement('div');panel.id='video-records';panel.hidden=true;
+  panel.innerHTML=`<h2 id="record-heading">生成记录</h2><p class="record-notice">全部已创建任务。15分钟创建重试窗口结束、无上游任务号且无在途请求时自动解冻；已有上游号的任务继续查询。</p>
+  <form id="record-filters"><label>客户编号 / 备注 / 任务号<input id="record-q"></label><label>开始日期<input type="date" id="record-start"></label><label>结束日期（含当天）<input type="date" id="record-end"></label>
+  <label>生成状态<select id="record-status"><option value="">全部生成状态</option><option value="queued">排队中</option><option value="generating">生成中</option><option value="uncertain">提交核对中</option><option value="delivery">等待本机保存</option><option value="ready">已交付</option><option value="failed">生成失败</option><option value="unavailable">提交已终止</option><option value="review">交付待核对</option></select></label>
+  <label>积分状态<select id="record-billing"><option value="">全部积分状态</option><option value="frozen">冻结</option><option value="consume">已扣除</option><option value="release">已解冻</option><option value="refunded">已返还</option></select></label>
+  <label id="exception-filter" hidden>异常类型<select id="record-exception"><option value="all">全部异常</option><option value="late_receipt">解冻后迟到回执</option><option value="release_error">自动解冻执行异常</option><option value="delivery_error">交付规格异常</option></select></label>
+  <label id="review-filter" hidden>核对状态<select id="record-review"><option value="pending">待核对</option><option value="processed">已处理</option></select></label><button>查询</button><button type="button" id="clear-customer">全部客户</button></form>
+  <p id="record-message" role="status"></p><div class="table"><table id="record-table"><thead><tr><th>提交时间</th><th>客户 / 任务</th><th>模式 / 时长</th><th>生成 / 交付状态</th><th>积分状态</th><th>异常 / 核对</th><th>操作</th></tr></thead><tbody></tbody></table></div><div id="record-pager"><button id="record-prev">上一页</button><span id="record-page"></span><button id="record-next">下一页</button></div>`;
+  root.append(panel);
+  const drawer=document.createElement('aside');drawer.id='task-drawer';drawer.hidden=true;drawer.setAttribute('aria-label','任务详情');
+  drawer.innerHTML=`<h2>任务详情 <button id="task-close" aria-label="关闭任务详情">×</button></h2><div id="task-summary"></div><div id="task-content"></div>
+  <form id="reconcile-form" hidden><h3>记录核对结果</h3><label>处理结果 *<select id="task-result" required><option value="">请选择</option><option value="investigating">继续核查</option><option value="platform_cost">迟到受理，平台承担费用</option><option value="released">确认积分已释放</option><option value="no_charge">确认无上游费用</option></select></label><label>操作人 *<input id="task-operator" required maxlength="100"></label><label>核对依据 *<textarea id="task-reason" required maxlength="500" rows="3"></textarea></label><small>核对动作不改变账本；迟到受理费用由平台承担。</small><button id="task-followup" value="followup">保存跟进，保持待核对</button><button id="task-finish" value="close" class="primary">确认结果并结案</button><button id="task-release" value="release">重试原解冻</button></form><p id="task-blocked"></p><p id="task-message" role="status"></p><button id="task-refresh">刷新核对原操作</button>`;
+  document.body.append(drawer);
+  const confirmation=document.createElement('dialog');confirmation.id='release-confirm';confirmation.innerHTML='<h2>确认重试原任务解冻？</h2><p id="release-confirm-text" style="white-space:pre-line"></p><p>仅重试原结算，不新增充值或生成任务。执行前再次校验状态。</p><button id="release-cancel">取消</button> <button id="release-confirm-submit" class="primary">确认原任务解冻</button>';document.body.append(confirmation);
+  function confirmRelease(){ $('#release-confirm-text').textContent='客户：'+current.note+' / '+current.customer_id+'\n原任务：'+current.id+'\n本次释放：'+current.points+' 积分（金额不可编辑）';confirmation.showModal();return new Promise(resolve=>{const finish=value=>{confirmation.close();resolve(value);};$('#release-cancel').onclick=()=>finish(false);$('#release-confirm-submit').onclick=()=>finish(true);confirmation.oncancel=e=>{e.preventDefault();finish(false);};});}
+
+  let tab='balances',customer='',page=1,version=0,detailVersion=0,current=null,busy=false;
+  const statuses={queued:'排队中',generating:'生成中',uncertain:'提交核对中',delivery:'等待本机保存',ready:'已交付',failed:'生成失败',unavailable:'提交已终止',review:'交付待核对'};
+  const billings={frozen:'冻结',consume:'已扣除',release:'已解冻',refunded:'已返还'};
+  const exceptions={late_receipt:'解冻后收到迟到回执',release_error:'自动解冻执行异常',delivery_error:'交付规格异常'};
+  const actions={followup:'保存跟进',close:'确认结案',release:'重试原解冻'};
+  function text(parent,tag,value){const e=document.createElement(tag);e.textContent=value;parent.append(e);return e;}
+  function table(parent,headers,rows){const t=document.createElement('table');const h=t.createTHead().insertRow();headers.forEach(v=>text(h,'th',v));const b=t.createTBody();rows.forEach(r=>{const tr=b.insertRow();r.forEach(v=>text(tr,'td',v??'—'));});parent.append(t);}
+  async function list(){const v=++version;$('#record-message').textContent='加载中…';const params=new URLSearchParams({page,customer,q:$('#record-q').value,status:$('#record-status').value,billing:$('#record-billing').value});
+    if($('#record-start').value)params.set('start',new Date($('#record-start').value+'T00:00:00').getTime()/1000);
+    if($('#record-end').value){const d=new Date($('#record-end').value+'T00:00:00');d.setDate(d.getDate()+1);params.set('end',d.getTime()/1000);}
+    if(tab==='exceptions'){params.set('exception',$('#record-exception').value);params.set('review_state',$('#record-review').value);}
+    try{const d=await api('/api/video/records?'+params);if(v!==version)return;$('#exception-count').textContent=d.pending;const b=$('#record-table tbody');b.replaceChildren();for(const j of d.jobs){const tr=b.insertRow();[new Date(j.created_at).toLocaleString(),j.customer_id+' / '+j.note+'\n'+j.id,(j.mode==='image_to_video'?'图生':'文生')+' / '+j.spec.duration+'秒',statuses[j.status]+' · '+(j.status==='ready'?'收到本机保存回报':'—'),billings[j.billing]+' '+j.points,exceptions[j.exception_kind]?(exceptions[j.exception_kind]+' · '+(j.review_state==='pending'?'待核对':'已处理')):'无需人工处理'].forEach(x=>text(tr,'td',x));const c=tr.insertCell();const btn=text(c,'button','查看详情');btn.onclick=()=>openDetail(j.id);}
+      $('#record-message').textContent=d.total?'':tab==='exceptions'?'当前没有'+($('#record-review').value==='pending'?'待核对':'已处理')+'异常；正常记录可在生成记录查看。':'暂无生成记录';$('#record-page').textContent='共 '+d.total+' 条 · 第 '+page+' 页 · 每页20条';$('#record-prev').disabled=page===1;$('#record-next').disabled=page*20>=d.total;return d;
+    }catch(e){if(v===version)$('#record-message').textContent='读取失败：'+e.message;throw e;}}
+  async function open(which,owner=''){if(owner)$('#record-filters').reset();tab=which;customer=owner;page=1;$('#video-balances').hidden=tab!=='balances';panel.hidden=tab==='balances';$('#record-heading').textContent=(tab==='exceptions'?'异常核对':'生成记录')+(customer?' · '+customer:'');$('#exception-filter').hidden=$('#review-filter').hidden=tab!=='exceptions';document.querySelectorAll('#video-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));if(tab!=='balances'){const d=await list();if(tab==='exceptions'&&owner&&d?.total===1)await openDetail(d.jobs[0].id);}}
+  window.videoRecords={open};document.querySelectorAll('#video-tabs button').forEach(b=>b.onclick=()=>open(b.dataset.tab).catch(()=>{}));
+  $('#record-filters').onsubmit=e=>{e.preventDefault();page=1;list().catch(()=>{});};$('#clear-customer').onclick=()=>{customer='';$('#record-q').value='';page=1;list().catch(()=>{});};$('#record-prev').onclick=()=>{page--;list().catch(()=>{});};$('#record-next').onclick=()=>{page++;list().catch(()=>{});};
+  function pending(){return current&&JSON.parse(localStorage.getItem('video-operation-'+current.id)||'null');}
+  function controls(){const p=pending();document.querySelectorAll('#reconcile-form button').forEach(b=>b.disabled=busy||!!p);$('#task-finish').disabled ||= $('#task-result').value===''||$('#task-result').value==='investigating';$('#task-release').hidden=!current?.release_allowed;$('#task-release').disabled ||= $('#task-result').value!=='released';$('#task-close').disabled=busy;}
+  async function openDetail(id,keep=false){if(busy)return;const v=++detailVersion;drawer.hidden=false;$('#reconcile-form').hidden=true;if(!keep){$('#task-content').replaceChildren();$('#reconcile-form').reset();$('#task-message').textContent='';}$('#task-summary').textContent='加载中…';try{const j=await api('/api/video/tasks/'+encodeURIComponent(id));if(v!==detailVersion)return;current=j;$('#task-summary').textContent=j.note+' / '+j.customer_id+'\n'+j.id+'\n'+statuses[j.status]+' · '+billings[j.billing]+' '+j.points+'积分';const c=$('#task-content');c.replaceChildren();text(c,'p','上游任务号：'+(j.upstream_id||'尚未取得')+' · 上游状态：'+(j.upstream_status||'—'));const lateIds=[...new Set(j.events.filter(e=>e.kind==='late_receipt').map(e=>{try{return JSON.parse(e.data).upstream_id;}catch{return '';}}).filter(Boolean))];if(lateIds.length)text(c,'p','迟到回执关联上游任务：'+lateIds.join('、'));text(c,'p','规格：'+j.spec.duration+'秒 / '+j.spec.resolution+' / '+j.spec.ratio);text(c,'p','原因：'+(j.error||'—'));text(c,'p','原任务关联：'+(j.retry_id||'—')+' · 后续重试：'+(j.retries.join('、')||'—'));text(c,'p','本机已保存仅表示收到客户端交付回报，后台不保存成片，也无法检查用户当前磁盘。');text(c,'h3','任务时间线');const eventNames={uncertain:'提交结果未确认，继续核对',generating:'查询原任务 / 已受理',delivery:'上游生成成功，等待本机保存',failed:'上游明确失败',review:'交付规格待核对',auto_release:'自动解冻，原提交已终止',release_error:'自动解冻执行异常',late_receipt:'收到迟到回执，平台承担费用',client_saved:'收到客户端保存回报，结算完成'};table(c,['时间','事件'],[[new Date(j.created_at).toLocaleString(),'提交任务，冻结 '+j.points+' 积分'],...j.events.map(e=>{let receipt='';if(e.kind==='late_receipt'){try{receipt=' · 关联上游任务 '+(JSON.parse(e.data).upstream_id||'结果已存档');}catch{}}return [new Date(e.created*1000).toLocaleString(),(eventNames[e.kind]||e.kind)+receipt];})]);text(c,'h3','积分流水');table(c,['事件','可用变动','冻结变动'],j.ledger.map(e=>[e.kind,e.available_delta,e.frozen_delta]));text(c,'h3','核对历史');table(c,['时间 / 操作人','结果 / 依据'],j.history.map(e=>[new Date(e.created*1000).toLocaleString()+' / '+e.operator,actions[e.action]+' · '+e.result+' · '+e.reason]));if(j.legacy_review)text(c,'p','历史核对：'+j.legacy_review);
+      const p=pending();if(p&&j.history.some(e=>e.request_id===p.request_id)){localStorage.removeItem('video-operation-'+j.id);$('#task-message').textContent=actions[p.action]+'成功，原操作已核实';}else if(p){$('#task-message').textContent='操作结果待确认，请核对同一原操作。';const b=text(c,'button','重试同一原操作');b.onclick=()=>send(p);}
+      $('#reconcile-form').hidden=!j.exception_kind||j.review_state!=='pending';$('#task-refresh').textContent=j.exception_kind?'刷新核对原操作':'刷新状态';$('#task-blocked').textContent=j.exception_kind==='release_error'?j.release_reason:'';controls();
+    }catch(e){$('#task-summary').textContent='读取失败：'+e.message;}}
+  async function send(body){if(busy)return;const taskId=current.id;++detailVersion;busy=true;controls();$('#task-message').textContent='提交中，请等待原操作结果…';try{await api('/api/video/tasks/'+encodeURIComponent(taskId)+'/operations',body);localStorage.removeItem('video-operation-'+taskId);$('#task-message').textContent=body.action==='followup'?'保存跟进成功，保持待核对，积分不变':body.action==='close'?'结案成功，积分不变':'解冻成功，原冻结积分已释放';}catch(e){if(e.status&&e.status<500){localStorage.removeItem('video-operation-'+taskId);$('#task-message').textContent=e.message;}else $('#task-message').textContent='操作结果待确认，尚未收到明确回执，请刷新核对原操作。';}finally{busy=false;await openDetail(taskId,true);await list().catch(()=>{});await window.videoRefreshCustomers?.();controls();}}
+  $('#reconcile-form').onsubmit=async e=>{e.preventDefault();if(busy||pending())return;const body={request_id:crypto.randomUUID(),action:e.submitter.value,result:$('#task-result').value,operator:$('#task-operator').value.trim(),reason:$('#task-reason').value.trim()};if(!body.operator||!body.reason)return;if(body.action==='release'&&!await confirmRelease())return;localStorage.setItem('video-operation-'+current.id,JSON.stringify(body));await send(body);};
+  $('#task-result').onchange=controls;$('#task-refresh').onclick=()=>{if(current)openDetail(current.id,true);};$('#task-close').onclick=()=>{detailVersion++;drawer.hidden=true;};open('balances');api('/api/video/records?limit=1').then(d=>$('#exception-count').textContent=d.pending).catch(()=>{});
 })();
 </script>

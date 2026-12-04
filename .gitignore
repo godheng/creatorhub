@@ -8,6 +8,7 @@ coverage/
 htmlcov/
 test-results/
 playwright-report/
+output/playwright/
 
 # Local verification, rollback, and temporary agent outputs
 .analysis/

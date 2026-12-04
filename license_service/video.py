@@ -16,6 +16,7 @@ import threading
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .video_lock import creation_guard
 from .compshare import CompShare, CreateRejected, FAILED, PENDING, ResultUnknown, https_asset
 
 DURATIONS = (5, 10, 15)
@@ -144,6 +145,79 @@ class VideoService:
                     resolution TEXT, usage_json TEXT NOT NULL, recorded REAL NOT NULL
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(video_jobs)")}
+            for name, declaration in {"auto_released": "INTEGER NOT NULL DEFAULT 0",
+                                      "exception_kind": "TEXT NOT NULL DEFAULT ''",
+                                      "review_state": "TEXT NOT NULL DEFAULT 'pending'"}.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE video_jobs ADD COLUMN {name} {declaration}")
+            db.execute("""UPDATE video_jobs SET exception_kind='delivery_error'
+                WHERE exception_kind='' AND ((status='review' AND COALESCE(upstream_id,'')!='')
+                OR (status IN ('delivery','ready') AND delivery_problem!=''))""")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS video_events (
+                    id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    data TEXT NOT NULL, created REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS video_events_task ON video_events(task_id,id);
+                CREATE TABLE IF NOT EXISTS video_operations (
+                    request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    action TEXT NOT NULL, result TEXT NOT NULL, operator TEXT NOT NULL,
+                    reason TEXT NOT NULL, created REAL NOT NULL);
+            """)
+
+    def event(self, db, task, kind, data=""):
+        db.execute("INSERT INTO video_events(task_id,kind,data,created) VALUES (?,?,?,?)",
+                   (task, kind, data, self.store.clock()))
+
+    def release_reason(self, db, row):
+        if row["upstream_id"]:
+            return "已取得上游任务号，继续查询原任务"
+        if row["first_attempt"] is None or self.store.clock() - row["first_attempt"] < 900:
+            return "15分钟创建重试窗口尚未结束"
+        if db.execute("SELECT 1 FROM video_ledger WHERE id=?", (row["id"] + ":settled",)).fetchone():
+            return "原冻结积分已结算"
+        freeze = db.execute("SELECT frozen_delta FROM video_ledger WHERE id=? AND kind='freeze'",
+                            (row["id"] + ":freeze",)).fetchone()
+        if not freeze or freeze["frozen_delta"] != row["points"]:
+            return "原任务冻结流水不匹配，请核对账本"
+        if row["status"] not in {"queued", "generating", "uncertain", "review"}:
+            return "原任务状态不满足解冻条件"
+        return ""
+
+    def auto_release(self, db, row, actor="system", reason="创建重试窗口结束"):
+        blocked = self.release_reason(db, row)
+        if blocked:
+            raise HTTPException(409, blocked)
+        self.settle(db, row, "release", actor=actor, reason=reason)
+        db.execute("UPDATE video_jobs SET status='unavailable',auto_released=1,error=?,updated=? WHERE id=?",
+                   ("本次提交未能确认成功，冻结积分已释放，可重新生成", self.store.clock(), row["id"]))
+        self.event(db, row["id"], "auto_release", reason)
+
+    def release_expired(self):
+        # Caller owns the OS guard: no process can be sending a create concurrently.
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT id,customer_id FROM video_jobs
+                WHERE status IN ('queued','generating','uncertain','review')
+                AND COALESCE(upstream_id,'')='' AND first_attempt<=?
+                AND exception_kind!='release_error' AND auto_released=0 ORDER BY first_attempt,id LIMIT 100""",
+                (self.store.clock() - 900,)).fetchall()
+        for old in rows:
+            try:
+                with self.store.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    row = self.job(db, old["customer_id"], old["id"])
+                    blocked = self.release_reason(db, row)
+                    if blocked:
+                        raise HTTPException(409, blocked)
+                    self.auto_release(db, row)
+            except Exception as exc:
+                with self.store.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("UPDATE video_jobs SET exception_kind='release_error',review_state='pending' WHERE id=?",
+                               (old["id"],))
+                    self.event(db, old["id"], "release_error", type(exc).__name__)
+        return bool(rows)
 
     def quotes(self):
         try:
@@ -249,7 +323,7 @@ class VideoService:
     def ledger(self, db, owner, *, admin=False):
         keys = ["id", "task_id", "kind", "points", "reverses"]
         if admin:
-            keys.extend(["reason", "actor"])
+            keys.extend(["reason", "actor", "available_delta", "frozen_delta"])
         return [{**{k: r[k] for k in keys}, "created_at": timestamp(r["created"])}
                 for r in db.execute("SELECT * FROM video_ledger WHERE customer_id=? ORDER BY rowid DESC", (owner,))]
 
@@ -347,7 +421,11 @@ class VideoService:
         if not self._poll_lock.acquire(blocking=False):
             return False
         try:
-            return self._process_next()
+            with creation_guard(self.store.path) as acquired:
+                if not acquired:
+                    return False
+                released = self.release_expired()
+                return self._process_next() or released
         finally:
             self._poll_lock.release()
 
@@ -361,15 +439,10 @@ class VideoService:
             row = db.execute("""
                 SELECT id, customer_id, upstream_id, upstream_key, first_attempt, duration, resolution, ratio
                 FROM video_jobs WHERE status IN ('queued','generating','uncertain')
-                AND next_poll<=? ORDER BY next_poll, created LIMIT 1
+                AND exception_kind!='release_error' AND next_poll<=? ORDER BY next_poll, created LIMIT 1
             """, (now,)).fetchone()
             if not row:
                 return False
-            if not row["upstream_id"] and row["first_attempt"] is not None and now - row["first_attempt"] > 900:
-                db.execute("""
-                    UPDATE video_jobs SET status='uncertain',error=?,updated=?,next_poll=? WHERE id=?
-                """, ("提交结果待运营核对，请关联原上游任务", now, now + 86400, row["id"]))
-                return True
             # A create replay is in flight again, so review cannot attach another ID during this claim.
             db.execute("""
                 UPDATE video_jobs SET next_poll=?, first_attempt=COALESCE(first_attempt,?),
@@ -409,17 +482,31 @@ class VideoService:
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self.job(db, previous["customer_id"], previous["id"],
-                           "id, customer_id, points, status, upstream_id, upstream_status")
+                           "id, customer_id, points, status, upstream_id, upstream_status, auto_released")
+            if row["auto_released"] and (upstream_id or result):
+                receipt = {"upstream_id": upstream_id or previous["upstream_id"], "result": result}
+                data = json.dumps(receipt, ensure_ascii=False, sort_keys=True)
+                if db.execute("SELECT 1 FROM video_events WHERE task_id=? AND kind='late_receipt' AND data=?",
+                              (row["id"], data)).fetchone():
+                    return
+                self.event(db, row["id"], "late_receipt", data)
+                db.execute("UPDATE video_jobs SET exception_kind='late_receipt',review_state='pending',updated=? WHERE id=?",
+                           (self.store.clock(), row["id"]))
+                return
             # A repeat create receipt or a result for a superseded upstream ID changes nothing.
             if (row["status"] not in {"queued", "generating", "uncertain"}
                     or row["upstream_id"] != previous["upstream_id"]):
                 return
             now = self.store.clock()
+            if status != row["status"] or upstream_id:
+                self.event(db, row["id"], status, json.dumps({"upstream_id": upstream_id, "error": error}, ensure_ascii=False))
             upstream_status = result.get("status", "") if result else row["upstream_status"]
             db.execute("""
                 UPDATE video_jobs SET status=?,error=?,upstream_id=COALESCE(?,upstream_id),
                     upstream_status=?,updated=?,next_poll=? WHERE id=?
             """, (status, error, upstream_id, upstream_status, now, now + delay, row["id"]))
+            if status == "review":
+                db.execute("UPDATE video_jobs SET exception_kind='delivery_error',review_state='pending' WHERE id=?", (row["id"],))
             if status == "failed":
                 self.settle(db, row, "release")
             if upstream_status == "succeeded" and result:
@@ -428,6 +515,12 @@ class VideoService:
                             json.dumps(result.get("usage", {})), now))
 
     def review(self, owner, task_id, body):
+        with creation_guard(self.store.path) as free:
+            if not free:
+                raise HTTPException(409, "仍有创建或查询请求执行中")
+            return self._legacy_review(owner, task_id, body)
+
+    def _legacy_review(self, owner, task_id, body):
         reason, actor = body.reason.strip(), body.operator.strip()
         if not reason or not actor:
             raise HTTPException(422, "请填写操作人和核对原因")
@@ -460,6 +553,9 @@ class VideoService:
                 db.execute("""
                     UPDATE video_jobs SET status='unavailable',error=?,review=?,updated=? WHERE id=?
                 """, ("运营已核对，原任务成片无法取回，积分已退回", review, self.store.clock(), task_id))
+            if not body.upstream_id:
+                db.execute("UPDATE video_jobs SET review_state='processed' WHERE id=?", (task_id,))
+            self.event(db, task_id, "legacy_review", review)
             return self.summary(db, self.job(db, owner, task_id))
 
     @asynccontextmanager
@@ -605,7 +701,7 @@ class VideoService:
                 db.execute("BEGIN IMMEDIATE")
                 row = self.job(db, self.authenticate(db, identity), task_id, "status")
                 if row["status"] in {"delivery", "ready"}:
-                    db.execute("UPDATE video_jobs SET delivery_problem=? WHERE id=?", (body.code, task_id))
+                    db.execute("UPDATE video_jobs SET delivery_problem=?,exception_kind='delivery_error',review_state='pending' WHERE id=?", (body.code, task_id))
             return {"ok": True}
 
         @router.post("/jobs/{task_id}/delivered")
@@ -621,12 +717,14 @@ class VideoService:
                     raise HTTPException(422, "本机交付规格与任务不符")
                 if row["status"] == "delivery":
                     self.settle(db, row, "consume")
+                    self.event(db, task_id, "client_saved", "收到客户端保存回报，结算完成")
                     db.execute("""
                         UPDATE video_jobs SET status='ready',delivery_receipt=?,delivery_license=?,
                             delivery_device=?,delivery_problem='',updated=? WHERE id=?
                     """, (body.model_dump_json(), identity[0], identity[1], self.store.clock(), task_id))
                 elif row["delivery_problem"]:
                     db.execute("UPDATE video_jobs SET delivery_problem='' WHERE id=?", (task_id,))
+                db.execute("UPDATE video_jobs SET review_state='processed' WHERE id=? AND exception_kind='delivery_error'", (task_id,))
                 return {"ok": True}
 
         return router

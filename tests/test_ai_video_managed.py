@@ -333,9 +333,7 @@ async def test_operator_cannot_release_during_unknown_create_replay(env, rig, mo
 
 
 @pytest.mark.asyncio
-async def test_unknown_create_after_retry_window_can_link_original(env, rig):
-    from license_service.video import Review
-
+async def test_unknown_create_after_retry_window_releases_original(env, rig):
     client, *_ = env
     task = (await create_job(client, 5)).json()["id"]
     rig.sim.lost_once = True
@@ -343,20 +341,13 @@ async def test_unknown_create_after_retry_window_can_link_original(env, rig):
     rig.now += 901
     assert rig.video.process_next()
     assert not rig.video.process_next()
-    review = Review(operator="QA", reason="核对原任务")
-    with pytest.raises(HTTPException) as rejected:
-        rig.video.review(rig.owner, task, review)
-    assert rejected.value.status_code == 409
-    assert (await snapshot(client))["frozen"] == 7
-    upstream_id = next(iter(rig.sim.jobs.values()))[0]
-    receipt = review.model_copy(update={"upstream_id": upstream_id})
-    for _ in range(2):
-        assert rig.video.review(rig.owner, task, receipt)["status"] == "uncertain"
-    rig.sim.status = "failed"
-    rig.poll()
-    assert (await snapshot(client))["frozen"] == 0
+    state = await snapshot(client)
+    assert state["frozen"] == 0 and state["available"] == 200
     assert [entry["kind"] for entry in await get(client, "/ledger")].count("release") == 1
-    assert [request[0] for request in rig.sim.requests] == ["POST", "GET"]
+    with rig.store.connect() as db:
+        row = rig.video.job(db, rig.owner, task)
+        assert row["status"] == "unavailable" and not row["exception_kind"]
+    assert [request[0] for request in rig.sim.requests] == ["POST"]
 
 
 @pytest.mark.asyncio

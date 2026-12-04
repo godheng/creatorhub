@@ -14,12 +14,17 @@ class LicenseLink(BaseModel):
 
 
 def add_video_admin(app, video, auth):
+    from .video_records import add_records
+    add_records(app, video, auth)
+
     @app.get("/api/video/customers")
     def customers(request: Request):
         auth(request)
         with video.store.connect() as db:
             rows = db.execute("""
                 SELECT c.id AS customer_id, c.note,
+                       (SELECT COUNT(*) FROM video_jobs j WHERE j.customer_id=c.id
+                        AND j.exception_kind!='' AND j.review_state='pending') AS exceptions,
                        COALESCE(SUM(l.available_delta), 0) AS available,
                        COALESCE(SUM(l.frozen_delta), 0) AS frozen
                 FROM video_customers c
@@ -41,17 +46,9 @@ def add_video_admin(app, video, auth):
             row = video.customer(db, customer_id)
             licenses = [r["license_id"] for r in db.execute(
                 "SELECT license_id FROM video_license_customers WHERE customer_id=?", (customer_id,))]
-            jobs = []
-            for task in db.execute("SELECT * FROM video_jobs WHERE customer_id=? ORDER BY created DESC",
-                                   (customer_id,)):
-                usage = db.execute("SELECT usage_json FROM video_upstream_usage WHERE task_id=?",
-                                   (task["id"],)).fetchone()
-                jobs.append({**video.summary(db, task), "upstream_id": task["upstream_id"],
-                             "upstream_status": task["upstream_status"], "upstream_key": task["upstream_key"],
-                             "usage": usage["usage_json"] if usage else "", "review": task["review"]})
             return {"customer_id": customer_id, "note": row["note"], "licenses": licenses,
                     **video.balance(db, customer_id), "ledger": video.ledger(db, customer_id, admin=True),
-                    "jobs": jobs}
+                    "jobs": []}
 
     @app.post("/api/video/customers/{customer_id}/licenses")
     def link(customer_id: str, body: LicenseLink, request: Request):

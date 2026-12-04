@@ -163,6 +163,62 @@ curl -fsS --retry 5 --retry-connrefused --max-time 5 http://127.0.0.1:8089/ >/de
 
 After rollback, repeat the public HTTPS health check and administrator login check.
 
+## Automatic release and admin v3
+
+The worker stops creating an unconfirmed task 15 minutes after its first attempt.
+Without an upstream ID or a live local request, it atomically terminates the task
+and releases its original `task_id:settled` reservation. Historical uncertain tasks
+are included, regardless of an old `next_poll` delay. Tasks with upstream IDs keep
+querying their original upstream job. A release failure creates a pending exception;
+the administrator can retry the same settlement after a fresh eligibility check.
+
+Both services must run this version on the same host, with the same absolute SQLite
+path and permission to open `<database>.video-worker.lock`. The OS lock covers the
+outbound request and receipt transaction, across processes, and is released on
+process exit. Do not delete the lock file while a service runs. It is not a timed
+lease, so a slow live request cannot be mistaken for an abandoned request. This is
+the existing single-host SQLite deployment model, not a distributed lock.
+
+Schema initialization adds three job columns (`auto_released`, `exception_kind`,
+`review_state`), `video_events` and `video_operations`. Existing tasks, customers,
+authorization mappings and ledger identities are preserved. Stop both old services
+before switching versions: older workers do not honor the new request lock. Use
+the database backup and two-service cutover procedure above. Rollback must also
+stop both workers first; do not restore an old database over new ledger writes or
+resume the older worker on unresolved automatic-release exceptions.
+
+Admin navigation is 客户余额 / 生成记录 / 异常核对. Records use server-side filters,
+stable timestamp/ID ordering and bounded pages. The shared drawer exposes task,
+delivery-report, ledger and reconciliation metadata; it does not expose prompts,
+reference images or a video library. An exception's follow-up/closure does not
+modify the ledger. Request IDs and payload fingerprints make admin retries
+idempotent; uncertain responses are checked against the original operation history.
+Late receipts remain associated with the terminated task, create an exception,
+and never restart generation or charge the customer. Duplicate late receipts do
+not reopen a reconciled exception.
+
+The 0.6.5 client already supports `unavailable`, displays the server error, restores
+description/reference/final prompt, refreshes balances, and requires confirmation
+of a new quote with a new request key and `retry_id`. No client source/version
+change is required. The server retains the original inputs for this recovery.
+
+Offline validation (temporary databases, mock provider, test credits only):
+
+```powershell
+.venv/Scripts/python.exe -m pytest tests/test_ai_video_auto_release.py tests/test_ai_video_managed.py tests/test_ai_video_recovery.py tests/test_ai_video.py tests/test_commercial_license.py tests/test_license_platform.py tests/test_license_qa_recovery.py -q -ra
+.venv/Scripts/python.exe -m pytest tests/ai_video_admin_browser.py tests/ai_video_managed_browser.py -q -ra
+npm run build:ui
+```
+
+Browser screenshots are written to `output/playwright/admin-v3/`. The browser
+checks cover the three entries, normal read-only details, follow-up, closure,
+request loss and original-operation reconciliation, eligibility changes,
+release confirmation/success, an empty queue and load failures. Browser execution
+requires the existing Patchright and Chrome test dependencies. Nginx integration
+is skipped unless `AISPACE_TEST_NGINX` points to an executable. Production,
+paid-provider behavior, Linux process locks and packaged desktop binaries must
+be validated in their respective environments before a later authorized release.
+
 ## Nginx request limit for managed AI video
 
 Add the [AI video jobs location](nginx-ai-video-jobs.conf.example) inside the existing HTTPS `server` block. Keep the existing license service routes and proxy policy in place. The exact-match location allows a 25 MiB request body for `/v1/ai-video/jobs`. The service caps the Base64 field at 25 MiB, and the full request must fit within the Nginx limit, including JSON fields. Other paths retain their existing limits. If the site sets access controls or proxy options in a sibling location, apply those same settings to the exact-match location. [Nginx request body limit reference](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
