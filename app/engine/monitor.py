@@ -82,6 +82,7 @@ class MonitorEngine(
         self._publish_worker_task: Optional[asyncio.Task] = None
         self._commenting: set[int] = set()         # 正在执行的评论任务 id
         self._actioning: set[int] = set()           # 正在执行的写操作任务 id
+        self._action_worker_task: Optional[asyncio.Task] = None
         self._collection_tasks: dict[int, asyncio.Task] = {}  # 一次性关键词采集
         self._last_acct_check = 0.0   # 启动后首轮校验，不沿用历史“正常”状态
         self._last_shipinhao_check = 0.0  # 视频号独立高频保活计时
@@ -147,6 +148,7 @@ class MonitorEngine(
         if self._task is None:
             self._running = True
             self._task = asyncio.create_task(self._loop())
+            self._action_worker_task = asyncio.create_task(self._action_loop())
             log.info("监控引擎已启动")
 
     def recover_interrupted_tasks(self, *, now: datetime | None = None,
@@ -216,6 +218,12 @@ class MonitorEngine(
             if task is not asyncio.current_task():
                 await asyncio.gather(task, return_exceptions=True)
             self._task = None
+        if self._action_worker_task:
+            action_task = self._action_worker_task
+            action_task.cancel()
+            if action_task is not asyncio.current_task():
+                await asyncio.gather(action_task, return_exceptions=True)
+            self._action_worker_task = None
         if self._publish_worker_task:
             pub_task = self._publish_worker_task
             pub_task.cancel()
@@ -641,7 +649,6 @@ class MonitorEngine(
                     await self._process_publish()
                     await self._process_comment_rules()
                     await self._process_comment_tasks()
-                    await self._process_action_tasks()
                     await self._process_collection_jobs()
                     next_maintenance_at = time.monotonic() + 15
                 poll_seconds = self._monitor_poll_seconds()

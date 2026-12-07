@@ -1,7 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 from openpyxl import Workbook
@@ -10,7 +11,7 @@ from sqlmodel import select
 
 from app import db, licensing, main, runtime
 from app.api.douyin_dm_batches import parse_leads
-from app.config import EngineConfig
+from app.config import Config, EngineConfig
 from app.engine.action_jobs import ActionJobMixin
 from app.engine.monitor import MonitorEngine
 from app.models import AccountActionTask, DouyinAccount, RiskAdminAudit
@@ -147,3 +148,100 @@ async def test_queue_keeps_batch_order_gap_and_pause(account_id):
     set_state(1, "uncertain")
     await engine._process_action_tasks()
     engine.execute_action_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scan_fails", [False, True])
+async def test_batch_continues_when_monitor_scan_blocks_or_fails(account_id, monkeypatch, scan_fails):
+    from app.engine import action_jobs
+
+    real_sleep = asyncio.sleep
+
+    async def fast_poll(_seconds):
+        await real_sleep(0.001)
+
+    monkeypatch.setattr(asyncio, "sleep", fast_poll)
+    lock = asyncio.Lock()
+    browser = Mock(lock_for=Mock(return_value=lock), finish_douyin_dm_batch=AsyncMock())
+    cfg = Config()
+    cfg.risk_control.enabled = False  # Exercise the task gap without an additional pacing delay.
+    engine = MonitorEngine(cfg, browser)
+    engine.dm_automation.stop = AsyncMock()
+    engine._native_write_environment_error = lambda *a, **kw: ""
+    engine._prune_risk_events_if_due = Mock()
+    engine._collect_idle_browser_sessions = AsyncMock()
+    scan_entered = asyncio.Event()
+    scan_block = asyncio.Event()
+
+    async def scan():
+        scan_entered.set()
+        if scan_fails:
+            raise RuntimeError("simulated scan failure")
+        await scan_block.wait()
+
+    engine._scan_once = scan
+    first_sent, second_sent = asyncio.Event(), asyncio.Event()
+
+    async def send(manager, identity, platform, target_uid, target_sec_uid, content, **kwargs):
+        (first_sent if target_sec_uid == "first" else second_sent).set()
+        return True, ""
+
+    sender = AsyncMock(side_effect=send)
+    monkeypatch.setattr(action_jobs, "send_dm", sender)
+    with db.get_session() as session:
+        rows = [AccountActionTask(account_id=account_id, action="send_dm", dm_batch_id=1,
+                                  target_sec_uid=uid, content="fixture") for uid in ("first", "second")]
+        session.add_all(rows)
+        session.commit()
+        ids = [row.id for row in rows]
+    engine.start()
+    worker = engine._action_worker_task
+    engine.start()
+    assert engine._action_worker_task is worker
+    try:
+        await asyncio.wait_for(scan_entered.wait(), 1)
+        await asyncio.wait_for(first_sent.wait(), 1)
+        await real_sleep(0.02)
+        assert sender.await_count == 1  # Keep the real 60-second task gap.
+        with db.get_session() as session:
+            first = session.get(AccountActionTask, ids[0])
+            assert first.status == "done"
+            first.done_at = datetime.utcnow() - timedelta(seconds=61)
+            session.add(first)
+            session.commit()
+        await asyncio.wait_for(second_sent.wait(), 1)
+        await real_sleep(0.01)
+        with db.get_session() as session:
+            assert [session.get(AccountActionTask, tid).status for tid in ids] == ["done", "done"]
+        assert sender.await_count == 2
+        browser.finish_douyin_dm_batch.assert_awaited_once_with(1)
+    finally:
+        await engine.stop()
+    assert worker.done()
+    assert engine._action_worker_task is None
+    engine.start()
+    restarted = engine._action_worker_task
+    assert restarted is not worker
+    await engine.stop()
+    assert restarted.done()
+
+
+@pytest.mark.asyncio
+async def test_action_worker_retries_after_queue_error(monkeypatch):
+    real_sleep = asyncio.sleep
+
+    async def fast_poll(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fast_poll)
+    engine = ActionJobMixin()
+    engine._running = True
+
+    async def process():
+        if engine._process_action_tasks.await_count == 1:
+            raise RuntimeError("queue failure")
+        engine._running = False
+
+    engine._process_action_tasks = AsyncMock(side_effect=process)
+    await asyncio.wait_for(engine._action_loop(), 1)
+    assert engine._process_action_tasks.await_count == 2
