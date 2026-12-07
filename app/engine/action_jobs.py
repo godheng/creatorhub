@@ -4,6 +4,7 @@ from __future__ import annotations
 from app.licensing import LicenseRequired
 
 from datetime import datetime
+import asyncio
 import json
 
 from sqlalchemy import or_
@@ -26,6 +27,17 @@ _ACTION_GAP_ERROR = "尚未达到账号写操作最小间隔"
 
 
 class ActionJobMixin:
+    async def _action_loop(self):
+        """Keep queued writes progressing independently of monitoring and health reads."""
+        while self._running:
+            try:
+                await self._process_action_tasks()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("写操作队列调度异常")
+            await asyncio.sleep(15)
+
     # ── 本账号写操作队列(取关/回关/发私信)──
     def _action_gap_ok(self, account_id, gap: int) -> bool:
         """距该账号上一次成功写操作是否已超过最小间隔(防同账号连发)。
