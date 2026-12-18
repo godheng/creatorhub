@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
-import re
 from typing import Any, Tuple
-from urllib.parse import urlsplit
 
 from patchright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError
 
 _log = logging.getLogger("creatorhub.browser.hub")
 
 from app.browser.hub_common import _bili_cookie_str, _ig_cookie_str
+from app.browser.dm_common import (
+    DOUYIN_PROFILE_URL, _SEND_URL, _douyin_dm_accepted, _douyin_profile_dm_entry,
+    _is_douyin_dm_send_request, _notify_submit_hook, _profile_matches,
+)
+from app.browser.douyin_dm_guard import check_recipient, profile_name
 from app.browser.douyin_im_pb import parse_send_response
 from app.browser.human_interaction import (
     DEFAULT_HUMAN_ENGINE,
@@ -23,16 +25,6 @@ from app.browser.human_interaction import (
 )
 from app.browser.manager import BrowserManager
 from app.browser.xhs_dm import send_xhs_dm_page
-
-
-async def _notify_submit_hook(on_submit: Any) -> None:
-    from app.licensing import require_active
-    require_active()
-    if on_submit is None:
-        return
-    res = on_submit()
-    if inspect.isawaitable(res):
-        await res
 
 
 # ═══════════ 写操作(无公开接口:登录态浏览器 UI 自动化) ═══════════
@@ -307,7 +299,6 @@ async def do_follow(mgr: BrowserManager, identity, platform: str, target_uid: st
             pass
 
 
-_DOUYIN_DM_ENTRY_TEXT = re.compile(r"^(私信|发消息|发私信)$")
 _DOUYIN_DM_EDITOR = (
     '.messageEditorinputArea[data-slate-editor="true"]'
     '[contenteditable="true"][data-placeholder="发送消息"]:visible'
@@ -328,7 +319,7 @@ _DM_SEND = ['button:has-text("发送")', 'span:has-text("发送")', '.send-btn']
 
 
 _DM_ENTRY_URL = {
-    "douyin": "https://www.douyin.com/user/{sec}",
+    "douyin": DOUYIN_PROFILE_URL,
     "xhs": "https://www.xiaohongshu.com/chat/{uid}",
     "kuaishou": "https://www.kuaishou.com/profile/{uid}",
     "bilibili": "https://message.bilibili.com/#/whisper/mid{uid}",
@@ -336,21 +327,6 @@ _DM_ENTRY_URL = {
     "twitter": "https://x.com/messages",
     "facebook": "https://www.facebook.com/messages/t/",
 }
-
-
-_SEND_URL = "https://imapi.douyin.com/v1/message/send"
-
-
-def _is_douyin_dm_send_request(request: Any) -> bool:
-    return request.method == "POST" and request.url.partition("?")[0] == _SEND_URL
-
-
-async def _douyin_dm_accepted(request: Any) -> bool:
-    response = await request.response()
-    if response is None or response.status != 200:
-        return False
-    result = parse_send_response(await response.body())
-    return result["ok"] and result["cmd"] == 100
 
 
 async def send_dm_api(mgr: BrowserManager, identity, conv_id: str,
@@ -400,7 +376,6 @@ async def send_dm_api(mgr: BrowserManager, identity, conv_id: str,
 async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str = "",
                    target_sec_uid: str = "", text: str = "", *,
                    on_submit: Any = None,
-                   batch_id: int | None = None,
                    _xhs_visible: bool = False) -> Tuple[bool, str]:
     """给目标发私信(UI 自动化):打开对方主页 → 点「私信」→ 输入 → 发送。
     ⚠️ 各平台私信入口/选择器差异大,首版尽力而为,失败有诊断。"""
@@ -494,18 +469,14 @@ async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str 
                         await page.close()
                     except Exception:
                         pass
-    batch_page = platform == "douyin" and batch_id is not None
+    ctx = None
     page = None
     keep_page_open = False
     try:
-        if batch_page:
-            page = await mgr.douyin_dm_batch_page(identity, batch_id)
-        elif platform == "xhs":
-            await mgr.context_for(identity)
-            page = await mgr.new_page(identity, block_media=False)
-        else:
-            ctx = await mgr.open_headed(identity)
-            page = await ctx.new_page()
+        ctx = (await mgr.context_for(identity) if platform == "xhs"
+               else await mgr.open_headed(identity))
+        page = (await mgr.new_page(identity, block_media=False)
+                if platform == "xhs" else await ctx.new_page())
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         if platform == "xhs":
             try:
@@ -517,50 +488,37 @@ async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str 
             await human_wait(page, 1800)
         if "passport" in page.url or "/login" in page.url:
             return False, "logged_out:账号未登录"
-        if batch_page:
-            expected = urlsplit(url)
-            landed = urlsplit(page.url)
-            if (landed.scheme, landed.netloc, landed.path.rstrip("/")) != (
-                    expected.scheme, expected.netloc, expected.path.rstrip("/")):
-                return False, "未进入当前收件人的抖音主页，未发送"
         if platform == "xhs":
             return await send_xhs_dm_page(
                 mgr, page, text, on_submit=on_submit)
-        # 点开「私信」入口
+        # Only open a direct chat from the intended profile. A global inbox
+        # with the same label can leave another recipient selected.
         opened = False
-        if batch_page:
-            entry = page.get_by_text(_DOUYIN_DM_ENTRY_TEXT).filter(visible=True)
+        if platform == "douyin":
+            if not _profile_matches(page, sec):
+                return False, "未进入当前收件人的抖音主页，未发送"
+            entry = _douyin_profile_dm_entry(page)
+            name = await profile_name(page)
+            if name is None:
+                return False, "主页已有打开的私信会话，未发送"
+            if not _profile_matches(page, sec):
+                return False, "私信入口加载期间已离开收件人主页，未发送"
+            await DEFAULT_HUMAN_ENGINE.click_locator(entry, page=page, timeout=20000)
             try:
-                await entry.wait_for(state="visible", timeout=30000)
+                editor = await page.locator(_DOUYIN_DM_EDITOR).element_handle(timeout=15000)
             except BrowserTimeoutError:
-                return False, "收件人主页等待私信入口超时（30 秒），未发送"
-            except BrowserError:
-                return False, "无法确认收件人主页上唯一可见的私信入口，未发送"
-            try:
-                await entry.click(timeout=20000)
-            except BrowserError:
-                return False, "已找到收件人的私信入口，但点击失败，未发送"
-            opened = True
+                return False, "等待抖音私信输入框超时，未发送。opened_entry=True"
         else:
             for label in ("私信", "发消息", "发私信"):
                 try:
                     el = page.get_by_text(label, exact=False).first
                     if await el.count():
-                        timeout = 20000 if platform == "douyin" else 4000
-                        await DEFAULT_HUMAN_ENGINE.click_locator(el, page=page, timeout=timeout)
+                        await DEFAULT_HUMAN_ENGINE.click_locator(el, page=page, timeout=4000)
                         opened = True
-                        if platform != "douyin":
-                            await human_wait(page, 1500)
+                        await human_wait(page, 1500)
                         break
                 except Exception:
                     continue
-        if platform == "douyin":
-            editor = page.locator(_DOUYIN_DM_EDITOR)
-            try:
-                await editor.wait_for(state="visible", timeout=15000)
-            except BrowserTimeoutError:
-                return False, f"等待抖音私信输入框超时，未发送。opened_entry={opened}"
-        else:
             editor = None
             for sel in _DM_INPUT:
                 try:
@@ -580,14 +538,21 @@ async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str 
                 await mgr.xhs_interaction.insert_long(
                     editor, text, page=page)
         elif platform == "douyin":
+            state = await check_recipient(page, sec, name, editor)
+            if state != "ready":
+                return False, f"填写前私信会话校验失败，未发送。state={state}"
+            if (await editor.inner_text()).replace("\u200b", "").replace("\ufeff", "").strip():
+                return False, "会话已有未发送的草稿，已保留。state=draft"
             await editor.fill(text, timeout=8000)
-            submit = page.locator(_DOUYIN_DM_SEND)
             try:
+                submit = await page.locator(_DOUYIN_DM_SEND).element_handle(timeout=10000)
                 await submit.click(trial=True, timeout=10000)
             except BrowserError:
                 keep_page_open = True
                 return False, "未找到唯一可点击的抖音私信发送按钮，未点击发送"
-
+            state = await check_recipient(page, sec, name, editor, submit)
+            if state != "ready":
+                return False, f"提交前私信会话校验失败，未发送。state={state}"
             try:
                 async with page.expect_request(
                         lambda request: keep_page_open and _is_douyin_dm_send_request(request),
@@ -634,10 +599,12 @@ async def send_dm(mgr: BrowserManager, identity, platform: str, target_uid: str 
             await human_wait(page, 1200)
         return (sent, "" if sent else "未找到发送方式")
     except Exception as e:
+        if platform == "douyin" and isinstance(e, BrowserError):
+            return False, f"抖音私信页面操作异常，未发送。type={type(e).__name__}"
         return False, f"发私信异常: {e!r}"
     finally:
         try:
-            if page is not None and not batch_page and not keep_page_open and not page.is_closed():
+            if page is not None and not keep_page_open and not page.is_closed():
                 await page.close()
         except Exception:
             pass

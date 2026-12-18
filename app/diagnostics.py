@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -98,6 +98,9 @@ def _safe_engine_snapshot() -> dict[str, Any]:
         "worker_pool_size": eng.worker_pool_size,
         "scan_concurrency": eng.scan_concurrency,
         "active_accounts": eng.active_accounts,
+        "action_daily_cap_per_account": eng.action_daily_cap_per_account,
+        "action_hourly_cap_per_account": eng.action_hourly_cap_per_account,
+        "action_min_gap_seconds": eng.action_min_gap_seconds,
         "browser_backend": eng.browser_backend,
         "resident_browser_sessions": eng.resident_browser_sessions,
         "xhs_browser_mode": eng.xhs_browser_mode,
@@ -300,6 +303,88 @@ def build_diagnostic_summary() -> dict[str, Any]:
     }
 
 
+def _action_task_snapshot(row, secrets: tuple[str, ...]) -> dict[str, Any]:
+    """Explicit export allowlist; redact private task values even inside errors."""
+    private = tuple(str(getattr(row, key, "") or "") for key in (
+        "target_uid", "target_sec_uid", "target_nick", "conv_id", "content", "result",
+        "source_msg_id",
+    ) if getattr(row, key, ""))
+    safe = {key: getattr(row, key) for key in (
+        "id", "account_id", "dm_batch_id", "min_gap_seconds",
+    )}
+    for key in ("platform", "action", "status", "method", "error", "blocked_reason",
+                "blocked_signal", "blocked_operation"):
+        value = getattr(row, key)
+        if key in {"error", "blocked_reason"}:
+            for secret in sorted(private, key=len, reverse=True):
+                value = value.replace(secret, "[REDACTED]")
+        safe[key] = sanitize_for_export(value, extra_secrets=secrets + private)[:1000]
+    for key in ("scheduled_at", "next_allowed_at", "done_at", "created_at", "blocked_at"):
+        value = getattr(row, key)
+        safe[key] = value.isoformat(timespec="seconds") + "Z" if value else None
+    return safe
+
+
+def build_dm_diagnostics() -> dict[str, Any]:
+    """Read queue rows and the engine's cached JSON snapshot without inspecting tasks."""
+    secrets = _configured_secrets()
+    now = datetime.utcnow()
+    engine = app_runtime.engine
+    result: dict[str, Any] = {
+        "schema": 1, "generated_at": now.isoformat(timespec="seconds") + "Z",
+        "task_limit": 200, "tasks": [], "account_success_counts": [],
+        "runtime": {"available": False},
+    }
+    snapshot = getattr(engine, "action_diagnostic_snapshot", None)
+    if callable(snapshot):
+        try:
+            # The engine owns thread-safe cache capture; never inspect asyncio frames here.
+            value = snapshot()
+            if isinstance(value, dict):
+                def clean_json(item):
+                    if isinstance(item, str):
+                        return sanitize_for_export(item, extra_secrets=secrets)
+                    if isinstance(item, dict):
+                        return {k: clean_json(v) for k, v in item.items()}
+                    if isinstance(item, list):
+                        return [clean_json(v) for v in item]
+                    return item
+                result["runtime"] = clean_json(value)
+        except Exception as exc:
+            result["runtime"] = {"available": False, "error": sanitize_for_export(
+                repr(exc), extra_secrets=secrets)[:500]}
+    try:
+        with get_session() as session:
+            rows = session.exec(select(AccountActionTask).order_by(
+                AccountActionTask.id.desc()).limit(200)).all()
+            result["tasks"] = [_action_task_snapshot(row, secrets) for row in rows]
+            account_ids = set(session.exec(select(DouyinAccount.id)).all())
+            account_ids.update(session.exec(select(AccountActionTask.account_id).distinct()).all())
+            for aid in sorted(a for a in account_ids if a is not None):
+                day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                hour_start = now - timedelta(hours=1)
+                basis = "UTC fallback"
+                if callable(getattr(engine, "_today_start", None)) and callable(getattr(engine, "_hour_ago", None)):
+                    try:
+                        day_start, hour_start = engine._today_start(aid), engine._hour_ago()
+                        basis = "engine account day start and rolling hour (UTC timestamps)"
+                    except Exception:
+                        pass
+                def count(since):
+                    return int(session.exec(select(func.count()).select_from(AccountActionTask).where(
+                        AccountActionTask.account_id == aid, AccountActionTask.status == "done",
+                        AccountActionTask.done_at >= since)).one())
+                result["account_success_counts"].append({
+                    "account_id": aid, "count_basis": basis,
+                    "hour_since": hour_start.isoformat(timespec="seconds") + "Z",
+                    "day_since": day_start.isoformat(timespec="seconds") + "Z",
+                    "hour_done": count(hour_start), "day_done": count(day_start),
+                })
+    except Exception as exc:
+        result["query_error"] = sanitize_for_export(repr(exc), extra_secrets=secrets)[:500]
+    return result
+
+
 def collect_recent_issues(*, limit: int = 30) -> dict[str, Any]:
     """从数据库提取近期失败任务、风控触发与异常操作记录（不含用户昵称或作品/评论正文）。"""
     secrets = _configured_secrets()
@@ -314,6 +399,10 @@ def collect_recent_issues(*, limit: int = 30) -> dict[str, Any]:
 
     try:
         with get_session() as session:
+            for row in session.exec(select(AccountActionTask).where(
+                    AccountActionTask.status.in_(["failed", "uncertain"])).order_by(
+                    AccountActionTask.id.desc()).limit(cap)).all():
+                failed_tasks.append({"kind": "account_action", **_action_task_snapshot(row, secrets)})
             op_rows = session.exec(
                 select(AccountOperationLog)
                 .where(AccountOperationLog.status.in_(["failed", "error", "blocked", "uncertain", "partial"]))
@@ -524,6 +613,11 @@ def build_diagnostic_zip(note: str = "") -> bytes:
         "- issue-report.md     可读问题摘要（含用户填写的问题说明）\n"
         "- summary.json        环境、依赖、通道配置与匿名化账号/队列状态\n"
         "- recent-issues.json  近期失败任务、操作错误与风控信号记录\n"
+        "- dm-diagnostics.json 最近 200 条互动任务、账号成功计数和私信队列运行快照（不含收件人或正文）\n"
+        "- dm-runtime-current.json 当前运行保存的最后私信运行快照（如有）\n"
+        "- dm-matches.json 本次运行最近 200 条私信的阶段及脱敏匹配信息\n"
+        "- dm-page-failures.json 最近 20 次私信失败页面的匿名结构和提示类别（本次运行）\n"
+        "- dm-runtime-previous.json 上一次运行保存的最后快照，不代表当前状态（如有）\n"
         "- error.log           近期告警与错误堆栈日志（尾部最多 600 行）\n"
         "- app.log             近期精简运行日志（尾部最多 1200 行）\n"
     )
@@ -534,6 +628,25 @@ def build_diagnostic_zip(note: str = "") -> bytes:
         zf.writestr("issue-report.md", report_md)
         zf.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
         zf.writestr("recent-issues.json", json.dumps(issues, ensure_ascii=False, indent=2) + "\n")
+        dm = build_dm_diagnostics()
+        zf.writestr("dm-diagnostics.json", json.dumps(dm, ensure_ascii=False, indent=2) + "\n")
+        zf.writestr("dm-matches.json", json.dumps(
+            dm["runtime"].get("dm_matches", []), ensure_ascii=False, indent=2) + "\n")
+        zf.writestr("dm-page-failures.json", json.dumps(
+            dm["runtime"].get("dm_page_failures", []), ensure_ascii=False, indent=2) + "\n")
+        for name in ("dm-runtime-current.json", "dm-runtime-previous.json"):
+            path = log_dir / name
+            try:
+                with path.open("rb") as stream:
+                    raw = stream.read(256 * 1024 + 1)
+                if len(raw) > 256 * 1024:
+                    text = json.dumps({"available": False, "error": "Snapshot exceeds 256 KiB export limit"})
+                else:
+                    text = sanitize_for_export(raw.decode("utf-8", errors="replace"), extra_secrets=secrets)
+                zf.writestr(name, text)
+            except OSError:
+                # A snapshot may not exist yet or may rotate during export.
+                pass
 
         err_tail = read_log_tail(log_dir / "error.log", max_lines=600, max_bytes=256 * 1024, for_export=True)
         zf.writestr("error.log", (err_tail + "\n") if err_tail else "# 暂无告警或错误日志\n")
