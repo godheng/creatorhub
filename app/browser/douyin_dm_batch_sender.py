@@ -17,7 +17,7 @@ from app.browser.douyin_dm_editor import (
 from app.browser.dm_common import (
     DOUYIN_PROFILE_URL,
     _douyin_dm_accepted,
-    _douyin_profile_dm_entry,
+    _DOUYIN_DM_ENTRY_TEXT,
     _is_douyin_dm_send_request,
     _notify_submit_hook,
 )
@@ -25,6 +25,19 @@ from app.browser.human_interaction import human_wait
 from app.browser.manager import BrowserManager
 
 _log = logging.getLogger("creatorhub.browser.hub")
+
+
+def _batch_profile_dm_entry(page):
+    """Select one enabled profile action independently of follow state/order."""
+    # The profile can render two responsive copies. Keep strict matching so
+    # that two visible candidates cannot silently target the wrong entry.
+    return page.locator(
+        ':is(div:has(> [data-e2e="user-info"]) button, '
+        'body:not(:has([data-e2e="user-info"])) button.semi-button:has(> .semi-button-content)):enabled'
+        ':not(nav *, [role=navigation] *, [role=banner] *, [role=dialog] *, '
+        '.StackLayoutpagespageRoot *, [inert], [inert] *, [aria-hidden=true], '
+        '[aria-hidden=true] *, [aria-disabled=true], [aria-disabled=true] *)'
+    ).filter(has_text=_DOUYIN_DM_ENTRY_TEXT, visible=True)
 
 
 async def send_douyin_batch_dm(
@@ -110,11 +123,11 @@ async def send_douyin_batch_dm(
             return False, "未进入当前收件人的抖音主页，未发送"
         stage = "entry"
         report(stage)
-        entry = _douyin_profile_dm_entry(page)
+        entry = _batch_profile_dm_entry(page)
         try:
             await entry.wait_for(state="visible", timeout=30000)
         except BrowserTimeoutError as exc:
-            return await browser_failure(exc, "收件人主页关注按钮旁等待私信入口超时（30 秒）")
+            return await browser_failure(exc, "收件人主页等待私信入口超时（30 秒）")
         except BrowserError as exc:
             return await browser_failure(exc, "无法确认收件人主页上唯一可见的私信入口")
         if on_page_failure is not None:

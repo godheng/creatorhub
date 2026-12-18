@@ -32,7 +32,7 @@ async def test_profile_entry_excludes_navigation_and_hidden_copy(offline_page, l
     page = offline_page
     await page.set_content(INBOX + '<div hidden>' + PROFILE + '</div>' +
                            '<main>' + PROFILE.replace("关注", label) + '</main>')
-    entry = batch_sender._douyin_profile_dm_entry(page)
+    entry = batch_sender._batch_profile_dm_entry(page)
     assert await entry.count() == 1
     assert await entry.evaluate("b => !!b.closest('main') && b.innerText === '私信'")
     await entry.click(timeout=1500)
@@ -40,9 +40,43 @@ async def test_profile_entry_excludes_navigation_and_hidden_copy(offline_page, l
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["reverse", "normal", "only_dm", "nested", "disabled_copy"])
+async def test_batch_profile_actions_without_follow_dependency(offline_page, layout):
+    page = offline_page
+    dm_button = '<button class="semi-button semi-button-secondary"><span class="semi-button-content">私信</span></button>'
+    follow = '<button data-e2e="user-info-follow-btn">关注</button>'
+    reverse = dm_button + follow
+    normal = follow + dm_button
+    actions = {
+        "reverse": '<div>' + reverse + '</div><div hidden>' + normal + '</div>',
+        "normal": '<div hidden>' + reverse + '</div><div>' + normal + '</div>',
+        "only_dm": '<button>私信</button>',
+        "nested": '<div><div>' + dm_button + '</div></div>',
+        "disabled_copy": '<button disabled>私信</button><button aria-disabled="true">私信</button>' + dm_button,
+    }[layout]
+    await page.set_content('<nav>' + dm_button + '</nav><aside>' + dm_button + '</aside>' +
+                           '<div id="profile"><div data-e2e="user-info"></div><div>' +
+                           actions + '<button>私信设置</button></div></div>')
+    entry = batch_sender._batch_profile_dm_entry(page)
+    assert await entry.count() == 1
+    assert await entry.evaluate("b => !!b.closest('#profile') && b.innerText === '私信'")
+    await entry.click(timeout=1500)
+    if layout == "reverse":
+        assert await hub_actions._douyin_profile_dm_entry(page).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_standalone_dm_without_profile_marker(offline_page):
+    button = '<button class="semi-button"><span class="semi-button-content">私信</span></button>'
+    await offline_page.set_content('<nav>' + button + '</nav><main>' + button + '</main>')
+    entry = batch_sender._batch_profile_dm_entry(offline_page)
+    assert await entry.count() == 1 and await entry.evaluate("b => !!b.closest('main')")
+
+
+@pytest.mark.asyncio
 async def test_profile_entry_never_falls_back_to_global_text(offline_page):
     page = offline_page
-    entry = batch_sender._douyin_profile_dm_entry(page)
+    entry = batch_sender._batch_profile_dm_entry(page)
     await page.set_content(INBOX + '<button>私信</button><nav>' + PROFILE + '</nav>')
     assert await entry.count() == 0
     await page.set_content(INBOX + PROFILE * 2)
@@ -56,7 +90,7 @@ async def test_profile_entry_waits_for_late_profile_actions(offline_page):
     page = offline_page
     await page.set_content(INBOX)
     await page.evaluate("s => setTimeout(() => document.body.insertAdjacentHTML('beforeend',s),150)", PROFILE)
-    await batch_sender._douyin_profile_dm_entry(page).click(timeout=2000)
+    await batch_sender._batch_profile_dm_entry(page).click(timeout=2000)
     assert not await page.locator("body").get_attribute("data-inbox")
 
 
@@ -175,7 +209,7 @@ async def test_chat_priority_without_reopening(offline_page, mode, monkeypatch):
         monkeypatch.setattr(dm, "POLL_SECONDS", 0.25)
     page = offline_page
     await page.set_content(STYLE + INBOX + PROFILE)
-    entry = batch_sender._douyin_profile_dm_entry(page)
+    entry = batch_sender._batch_profile_dm_entry(page)
     ctx = await dm.capture_entry(entry, "测试账号")
     trace = []
     try:
