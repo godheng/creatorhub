@@ -42,6 +42,7 @@ class BatchIn(BaseModel):
 class ResolveIn(BaseModel):
     task_id: int
     confirmed_sent: StrictBool
+    retry_unsubmitted: StrictBool = False
 
 
 def parse_leads(data: bytes) -> dict:
@@ -99,10 +100,12 @@ def _batch_view(session, batch: DouyinDmBatch) -> dict:
         AccountActionTask.dm_batch_id == batch.id,
     ).order_by(AccountActionTask.id)).all()
     counts = dict.fromkeys(_STATUSES, 0)
+    progress = getattr(runtime.engine, "dm_progress", None)
     result = []
     for task in tasks:
         counts[task.status] += 1
         result.append({"id": task.id, "target_nick": task.target_nick,
+                       "progress": progress(task.id, batch.id) if callable(progress) else None,
                        "target_sec_uid": task.target_sec_uid, "status": task.status,
                        "error": task.error, "next_allowed_at": task.next_allowed_at})
     if counts["uncertain"]:
@@ -178,11 +181,11 @@ async def create_batch(body: BatchIn, request: Request):
 
 
 @router.get("")
-async def list_batches(account_id: int):
+async def list_batches(account_id: int, latest_only: bool = False):
     with get_session() as session:
         batches = session.exec(select(DouyinDmBatch).where(
             DouyinDmBatch.account_id == account_id,
-        ).order_by(DouyinDmBatch.id.desc()).limit(20)).all()
+        ).order_by(DouyinDmBatch.id.desc()).limit(1 if latest_only else 20)).all()
         return [_batch_view(session, batch) for batch in batches]
 
 
@@ -210,11 +213,16 @@ async def resolve_batch_task(batch_id: int, body: ResolveIn, request: Request):
             raise HTTPException(404, "该批次下没有这条私信任务")
         if task.status != "uncertain":
             raise HTTPException(409, "该条私信当前无需核对")
-        status = "done" if body.confirmed_sent else "failed"
+        legacy_unsubmitted = (task.error or "").startswith("peer_review:")
+        if legacy_unsubmitted and body.confirmed_sent:
+            raise HTTPException(409, "此任务在提交前已暂停，请核对后跳过，不能标记为已发送")
+        if body.retry_unsubmitted and (body.confirmed_sent or not legacy_unsubmitted):
+            raise HTTPException(409, "仅可重新核对旧版明确未提交的任务")
+        status = "pending" if body.retry_unsubmitted else ("done" if body.confirmed_sent else "failed")
         updated = session.exec(update(AccountActionTask).where(
-            AccountActionTask.id == task.id, AccountActionTask.status == "uncertain",
+            AccountActionTask.id == task.id, AccountActionTask.status == "uncertain", AccountActionTask.error == task.error,
         ).values(status=status, done_at=datetime.utcnow() if body.confirmed_sent else None,
-                 error="" if body.confirmed_sent else "人工核对未发送",
+                 error="" if body.confirmed_sent or body.retry_unsubmitted else "人工核对未发送",
                  result="ok" if body.confirmed_sent else ""))
         if updated.rowcount != 1:
             raise HTTPException(409, "任务状态已变化，请刷新后再核对")

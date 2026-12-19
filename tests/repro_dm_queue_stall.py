@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import db, licensing, runtime
 from app.config import Config
+from app.browser import douyin_dm_batch_sender
 from app.engine import action_jobs, monitor
 from app.models import AccountActionTask, DouyinAccount
 
@@ -97,7 +98,7 @@ async def scenario(engine_class, engine_module, version, fault):
             patch.object(action_jobs, "datetime", VirtualDateTime), \
             patch.object(engine_module, "datetime", VirtualDateTime), \
             patch.object(engine_module, "time", virtual_time), \
-            patch.object(action_jobs, "send_dm", AsyncMock(side_effect=send)), \
+            patch.object(douyin_dm_batch_sender, "send_douyin_batch_dm", AsyncMock(side_effect=send)), \
             patch.object(asyncio, "sleep", virtual_sleep):
         db.init_db(str(Path(temp) / "isolated.db"))
         with db.get_session() as session:

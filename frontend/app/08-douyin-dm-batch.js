@@ -20,14 +20,14 @@ function refreshDouyinDmBatchPanel() {
   panel.hidden = !enabled;
   clearTimeout(douyinDmBatchTimer);
   if (!enabled || String(HUB_ACC) !== douyinDmBatchView?.accountId) {
-    douyinDmBatchView = enabled ? { accountId: String(HUB_ACC), batches: [], revision: 0 } : null;
+    douyinDmBatchView = enabled ? { accountId: String(HUB_ACC), batch: null, revision: 0 } : null;
     $("dm-batch-file").value = "";
     $("dm-batch-content").value = "";
     $("dm-batch-recipient-list").replaceChildren();
     $("dm-batch-recipients").hidden = true;
     $("dm-batch-import-status").textContent = "";
-    $("dm-batch-history-status").textContent = "";
-    showDouyinDmBatchHistory();
+    $("dm-batch-progress-status").textContent = "";
+    showDouyinDmProgress();
   }
   const account = ACCOUNTS.find(item => String(item.id) === String(HUB_ACC));
   if (enabled) {
@@ -35,7 +35,7 @@ function refreshDouyinDmBatchPanel() {
     $("dm-batch-account").textContent = `发送账号：${douyinDmBatchView.accountLabel}`;
   }
   updateDouyinDmBatchSelection();
-  if (enabled && panel.open && HUB_TAB === "dm") refreshDouyinDmBatchHistory();
+  if (enabled && panel.open && HUB_TAB === "dm") refreshDouyinDmProgress();
 }
 
 function selectedDouyinDmRecipients() {
@@ -56,7 +56,7 @@ function selectAllReviewedDouyinDmRecipients() {
 function updateDouyinDmBatchSelection() {
   const view = douyinDmBatchView;
   const count = selectedDouyinDmRecipients().length;
-  const activeBatch = view?.batches.some(batch => ["running", "paused"].includes(batch.status));
+  const activeBatch = ["running", "paused"].includes(view?.batch?.status);
   $("dm-batch-file").disabled = !view || Boolean(view.busy);
   $("dm-batch-content").disabled = !view || Boolean(view.busy);
   $("dm-batch-recipients").disabled = Boolean(view?.busy);
@@ -137,19 +137,18 @@ async function submitDouyinDmBatch(event) {
     if (currentDouyinDmBatchView(view)) {
       view.busy = false;
       updateDouyinDmBatchSelection();
-      refreshDouyinDmBatchHistory();
+      refreshDouyinDmProgress();
     }
   }
 }
 
 function applyDouyinDmBatch(view, batch) {
   view.revision++;
-  view.batches = [batch, ...view.batches.filter(item => item.id !== batch.id)];
-  view.selected = String(batch.id);
-  showDouyinDmBatchHistory();
+  view.batch = batch;
+  showDouyinDmProgress();
 }
 
-async function refreshDouyinDmBatchHistory() {
+async function refreshDouyinDmProgress() {
   const view = douyinDmBatchView;
   const panel = $("dm-batch-panel");
   clearTimeout(douyinDmBatchTimer);
@@ -157,38 +156,52 @@ async function refreshDouyinDmBatchHistory() {
       || !currentDouyinDmBatchView(view) || view.loading) return;
   view.loading = true;
   const revision = view.revision;
-  const status = $("dm-batch-history-status");
-  if (!view.loaded) status.textContent = "正在读取批次…";
+  const status = $("dm-batch-progress-status");
+  if (!view.loaded) status.textContent = "正在读取发送进度…";
   try {
-    const batches = await api(`${DOUYIN_DM_BATCH_PATH}?account_id=${encodeURIComponent(view.accountId)}`);
+    const [batch] = await api(`${DOUYIN_DM_BATCH_PATH}?account_id=${encodeURIComponent(view.accountId)}&latest_only=true`);
     if (!currentDouyinDmBatchView(view) || view.revision !== revision) return;
-    view.batches = batches;
+    view.batch = batch || null;
     view.loaded = true;
-    status.textContent = batches.length ? "" : "暂无发送批次";
-    showDouyinDmBatchHistory();
+    status.textContent = "";
+    showDouyinDmProgress();
     updateDouyinDmBatchSelection();
   } catch (error) {
-    if (currentDouyinDmBatchView(view) && view.revision === revision) status.textContent = error.message;
+    if (currentDouyinDmBatchView(view) && view.revision === revision) {
+      status.textContent = error.message;
+      view.loaded = false;
+    }
   } finally {
     view.loading = false;
     if (currentDouyinDmBatchView(view) && panel.open
-        && (view.revision !== revision || view.batches.some(batch => ["running", "paused"].includes(batch.status)))) {
-      douyinDmBatchTimer = setTimeout(refreshDouyinDmBatchHistory, 5000);
+        && (!view.loaded || view.revision !== revision || ["running", "paused"].includes(view.batch?.status))) {
+      douyinDmBatchTimer = setTimeout(refreshDouyinDmProgress, view.batch?.status === "running" ? 1000 : 5000);
     }
   }
 }
 
-function showDouyinDmBatchHistory(selection = null) {
-  const view = douyinDmBatchView;
-  const history = $("dm-batch-history");
-  if (view && selection !== null) view.selected = selection;
-  const batches = view?.batches || [];
-  const batch = batches.find(item => String(item.id) === view.selected) || batches[0];
-  const options = batches.map(item => `<option value="${esc(item.id)}">批次 #${esc(item.id)} · ${Object.values(item.counts).reduce((sum, count) => sum + count, 0)} 人</option>`).join("");
-  setHtmlIfChanged(history, options || '<option value="">暂无批次</option>');
-  history.value = batch ? String(batch.id) : "";
-  history.disabled = !batch;
-  history._csSync?.();
+function douyinDmTaskProgress(task) {
+  const p = task.progress;
+  if (!p || task.status === "pending" || task.status === "canceled") return "";
+  const stages = {
+    open_page: "打开浏览器", navigation: "进入目标主页", entry: "等待主页私信按钮",
+    entry_click: "打开私信", editor_lookup: "等待会话", no_panel: "等待私信窗口",
+    shell_only: "等待聊天区域加载", list_waiting: "等待首位昵称匹配", list_opening: "等待目标会话打开",
+    list_unverified: "等待收件人信息匹配",
+    no_editor: "等待输入框", unknown_peer: "核对聊天标题", wrong_peer: "收件人不一致",
+    switching_peer: "等待切换到目标会话",
+    ready: "会话就绪", before_fill: "核对会话", fill: "填写私信", button_lookup: "等待发送按钮",
+    before_submit: "提交前检查", receipt: "等待平台回执", accepted: "平台已确认",
+    ambiguous: "存在多个候选", restricted: "页面限制发送", draft: "已有草稿",
+    stale_panel: "检测到残留会话", changed: "会话已变化", frame_error: "页面检查异常",
+  };
+  if (task.status === "doing") return stages[p.stage] || "检查页面";
+  if (task.status === "failed" && stages[p.stage]) return "停止于" + stages[p.stage];
+  return "";
+}
+
+function showDouyinDmProgress() {
+  const batch = douyinDmBatchView?.batch;
   const progress = $("dm-batch-progress");
   if (!batch) { setHtmlIfChanged(progress, ""); return; }
   const countText = Object.entries(DOUYIN_DM_TASK_LABELS)
@@ -197,11 +210,21 @@ function showDouyinDmBatchHistory(selection = null) {
   const batchId = Number(batch.id);
   const tasks = batch.tasks.map(task => {
     const taskId = Number(task.id);
-    const error = String(task.error || "").replace(/^write_uncertain:/, "");
+    const progressText = douyinDmTaskProgress(task);
+    const review = task.status === "uncertain" && String(task.error || "").startsWith("peer_review:");
+    const error = String(task.error || "").replace(/^(write_uncertain|peer_review):/, "");
+    const diagnostic = error.match(/。((?:opened_entry|state|stage)=[\s\S]*)$/)?.[1];
+    const reason = diagnostic ? error.slice(0, -diagnostic.length) : error;
     return `<div class="dm-batch-task">
       <div><b>${esc(task.target_nick || task.target_sec_uid)}</b> · ${esc(DOUYIN_DM_TASK_LABELS[task.status] || task.status)}</div>
-      ${error ? `<small>${esc(error)}</small>` : ""}
-      ${task.status === "uncertain" ? `<div class="dm-batch-actions">
+      ${progressText ? `<small>${esc(progressText)}</small>` : ""}
+      ${reason ? `<small>${esc(reason)}</small>` : ""}
+      ${diagnostic ? `<details><summary>诊断详情</summary><small>${esc(diagnostic)}</small></details>` : ""}
+      ${review ? "<small>旧版任务尚未提交，可重试或跳过。</small>" : ""}
+      ${review ? `<div class="dm-batch-actions">
+        <button type="button" class="ghost sm" onclick="retryUnsubmittedDm(${batchId},${taskId})">重试这条未提交任务</button>
+        <button type="button" class="ghost sm" onclick="resolveDouyinDmBatchTask(${batchId},${taskId},false)">核对后跳过此人并继续</button>
+      </div>` : task.status === "uncertain" ? `<div class="dm-batch-actions">
         <button type="button" class="ghost sm" onclick="resolveDouyinDmBatchTask(${batchId},${taskId},true)">确认已发送</button>
         <button type="button" class="ghost sm" onclick="resolveDouyinDmBatchTask(${batchId},${taskId},false)">确认未发送</button>
       </div>` : ""}
@@ -210,7 +233,7 @@ function showDouyinDmBatchHistory(selection = null) {
   setHtmlIfChanged(progress, `<div class="dm-batch-actions"><b>${esc(DOUYIN_DM_BATCH_LABELS[batch.status] || batch.status)}</b>
     <span>${countText}</span>
     ${canCancel ? `<button type="button" class="ghost sm" onclick="cancelDouyinDmBatch(${batchId})">取消待发送</button>` : ""}
-    </div>${batch.status === "paused" ? "<p>请在浏览器核对当前会话，再确认这条私信的结果。</p>" : ""}
+    </div>
     <div class="dm-batch-task-list">${tasks}</div>`);
 }
 
@@ -228,7 +251,7 @@ async function updateDouyinDmBatch(view, path, options, confirmation) {
     if (currentDouyinDmBatchView(view)) {
       view.busy = false;
       updateDouyinDmBatchSelection();
-      refreshDouyinDmBatchHistory();
+      refreshDouyinDmProgress();
     }
   }
 }
@@ -236,6 +259,17 @@ async function updateDouyinDmBatch(view, path, options, confirmation) {
 function cancelDouyinDmBatch(batchId) {
   return updateDouyinDmBatch(douyinDmBatchView, `/${batchId}/cancel`, { method: "POST" }, {
     title: "取消未发送任务", message: "取消这个批次中尚未开始发送的任务。", okText: "确认取消", danger: true,
+  });
+}
+
+function retryUnsubmittedDm(batchId, taskId) {
+  return updateDouyinDmBatch(douyinDmBatchView, `/${batchId}/resolve`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({task_id: taskId, confirmed_sent: false, retry_unsubmitted: true}),
+  }, {
+    title: "重新执行这条未提交的私信？",
+    message: "请确认没有手动发送过。重新执行时将自动匹配收件人并发送。",
+    okText: "重新执行",
   });
 }
 

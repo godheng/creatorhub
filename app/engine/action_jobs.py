@@ -15,6 +15,7 @@ from app.browser import do_facebook_follow, do_follow, do_twitter_follow, do_you
 from app.browser.tiktok_actions import do_tiktok_follow, send_tiktok_dm
 from app.db import get_session
 from app.engine.monitor_helpers import _AccountCheckBusy, _loads, log
+from app.engine.action_diagnostics import ActionDiagnosticMixin, _stamp
 from app.models import AccountActionTask, DmConversation, DouyinAccount, FollowEdge
 from app.platforms.bilibili import BilibiliClient
 from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state
@@ -26,16 +27,23 @@ from app.transport_matrix import douyin_client_environment
 _ACTION_GAP_ERROR = "尚未达到账号写操作最小间隔"
 
 
-class ActionJobMixin:
+class ActionJobMixin(ActionDiagnosticMixin):
     async def _action_loop(self):
         """Keep queued writes progressing independently of monitoring and health reads."""
         while self._running:
             try:
+                self._action_worker_stage = "polling"
+                self._action_last_poll_at = _stamp()
+                self._action_poll_count = getattr(self, "_action_poll_count", 0) + 1
                 await self._process_action_tasks()
             except asyncio.CancelledError:
                 raise
             except Exception:
+                self._action_worker_stage = "poll_error"
                 log.exception("写操作队列调度异常")
+            else:
+                if self._action_worker_stage == "polling":
+                    self._action_worker_stage = "sleeping"
             await asyncio.sleep(15)
 
     # ── 本账号写操作队列(取关/回关/发私信)──
@@ -95,6 +103,7 @@ class ActionJobMixin:
     async def _process_action_tasks(self):
         from ..licensing import is_active
         if not is_active():
+            self._action_worker_stage = "license_required"
             return {"ok": False, "error": "license_required", "deferred": True}
         now = datetime.utcnow()
         due = []
@@ -109,20 +118,38 @@ class ActionJobMixin:
             for t in tasks:
                 if t.dm_batch_id is not None:
                     if t.dm_batch_id in paused_batches or t.dm_batch_id in seen_batches:
+                        self._observe_action(t.id, "waiting_for_batch_predecessor", t.account_id)
                         continue
                     seen_batches.add(t.dm_batch_id)
                 if self._task_due(t, now):
                     due.append((t.id, t.account_id, t.min_gap_seconds))
+                else:
+                    self._observe_action(t.id, "waiting_for_deadline", t.account_id)
         seen_acct = set()
         for tid, aid, gap in due:
             # 同账号每轮最多执行一条,尊重最小间隔 + 每日/每小时配额(其余下轮再发)
-            if aid in seen_acct or not self._action_gap_ok(aid, gap):
+            if aid in seen_acct:
+                self._observe_action(tid, "waiting_for_account_turn", aid)
+                continue
+            if not self._action_gap_ok(aid, gap):
+                self._observe_action(tid, "waiting_for_minimum_gap", aid)
                 continue
             if not self._action_cap_ok(aid):
+                self._observe_action(tid, "account_write_cap_reached", aid)
                 continue
             seen_acct.add(aid)
             try:
-                await self.execute_action_task(tid, scheduled=True)
+                self._observe_action(tid, "dispatching", aid)
+                result = await self.execute_action_task(tid, scheduled=True)
+                reason = result.get("blocked_by") if isinstance(result, dict) else None
+                if isinstance(result, dict) and not reason:
+                    if result.get("error") == "license_required":
+                        reason = "license_required"
+                    elif result.get("deferred"):
+                        reason = "deferred_by_gate"
+                    else:
+                        reason = "completed" if result.get("ok") else "returned_unsuccessful"
+                self._observe_action(tid, reason or "dispatch_returned", aid)
             except Exception as e:
                 log.warning("写操作任务 %s 执行异常: %s", tid, e)
 
@@ -157,6 +184,7 @@ class ActionJobMixin:
             if batch_id is not None and not scheduled:
                 return {"ok": False, "error": "批次任务由队列按顺序执行"}
             if await has_active_open_browser(account_id):
+                self._observe_action(task_id, "open_browser", account_id)
                 self._mark_action_open_browser_blocked(task_id, kind)
                 return {
                     "ok": False,
@@ -164,9 +192,11 @@ class ActionJobMixin:
                     "blocked_by": "open_browser",
                     "error": "该账号手动浏览器窗口仍开着，请先关闭窗口后再执行操作",
                 }
+            self._observe_action(task_id, "waiting_for_operation_guard", account_id)
             async with self._operation_guard(
                     account_id, kind, fallback_key=f"act:{task_id}",
                     skip_busy=scheduled):
+                self._observe_action(task_id, "executing", account_id)
                 result = await self._execute_action_task_locked(task_id)
                 if batch_id is not None:
                     with get_session() as s:
@@ -175,9 +205,11 @@ class ActionJobMixin:
                             AccountActionTask.status.in_(("pending", "doing", "uncertain")),
                         ).limit(1)).first()
                     if remaining is None:
+                        self._observe_action(task_id, "releasing_batch_page", account_id)
                         await self.browser.finish_douyin_dm_batch(batch_id)
                 return result
         except _AccountCheckBusy:
+            self._observe_action(task_id, "account_busy", account_id)
             return {
                 "ok": False,
                 "deferred": True,
@@ -190,6 +222,10 @@ class ActionJobMixin:
             return self._fail_missing_account_task(AccountActionTask, task_id)
         finally:
             self._actioning.discard(task_id)
+
+    def _mark_action_submit(self, task_id, *, channel="browser"):
+        self._mark_write_submit(AccountActionTask, task_id, channel=channel)
+        self._observe_action(task_id, "submit_boundary_recorded")
 
     async def _execute_action_task_locked(self, task_id: int) -> dict:
         with get_session() as s:
@@ -298,17 +334,18 @@ class ActionJobMixin:
 
         async def _browser_action() -> tuple[bool, str, str]:
             """Original page route; kept as the only hybrid fallback."""
+            self._observe_action(task_id, "browser_send", account_id)
             if action == "follow":
                 if platform == "tiktok":
                     ok, err = await do_tiktok_follow(
                         self.browser, identity, target_sec_uid or target_uid,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "twitter":
                     ok, err = await do_twitter_follow(
                         self.browser, identity, target_sec_uid or target_uid,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "facebook":
                     ok, err = await do_facebook_follow(
                         self.browser, identity, target_sec_uid or target_uid)
@@ -324,14 +361,14 @@ class ActionJobMixin:
                     ok, err = await do_tiktok_follow(
                         self.browser, identity, target_sec_uid or target_uid,
                         unfollow=True,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "twitter":
                     ok, err = await do_twitter_follow(
                         self.browser, identity, target_sec_uid or target_uid,
                         unfollow=True,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "facebook":
                     ok, err = await do_facebook_follow(
                         self.browser, identity, target_sec_uid or target_uid,
@@ -348,29 +385,41 @@ class ActionJobMixin:
                 if platform == "tiktok":
                     ok, err = await send_tiktok_dm(
                         self.browser, identity, target_sec_uid or target_uid, content,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "twitter":
                     ok, err = await send_twitter_dm(
                         self.browser, identity, target_sec_uid or target_uid, content,
                         conv_id=dm_conv_id,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "facebook":
                     ok, err = await send_facebook_dm(
                         self.browser, identity, target_sec_uid or target_uid, content,
                         conv_id=dm_conv_id,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id))
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id))
                 elif platform == "youtube":
                     ok, err = False, "unavailable:YouTube 平台暂不提供站内私信功能"
+                elif platform == "douyin" and batch_id is not None:
+                    from app.browser.douyin_dm_batch_sender import send_douyin_batch_dm
+                    ok, err = await send_douyin_batch_dm(
+                        self.browser, identity, platform,
+                        target_uid, target_sec_uid, content,
+                        on_submit=lambda: self._mark_action_submit(
+                            task_id),
+                        batch_id=batch_id,
+                        target_nickname=dm_target_nick,
+                        on_progress=lambda step, fields: self._record_dm_progress(
+                            task_id, batch_id, step, fields),
+                        on_page_failure=lambda stage, shape: self._record_dm_page(
+                            task_id, batch_id, stage, shape),
+                    )
                 elif platform in {"xhs", "douyin"}:
                     ok, err = await send_dm(
                         self.browser, identity, platform,
                         target_uid, target_sec_uid, content,
-                        on_submit=lambda: self._mark_write_submit(
-                            AccountActionTask, task_id),
-                        batch_id=batch_id,
+                        on_submit=lambda: self._mark_action_submit(task_id),
                     )
                 else:
                     ok, err = await send_dm(
@@ -546,16 +595,16 @@ class ActionJobMixin:
                         ok, err = await bcli.modify_follow(
                             target_uid or target_sec_uid,
                             follow=True,
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     elif action == "unfollow":
                         ok, err = await bcli.modify_follow(
                             target_uid or target_sec_uid,
                             follow=False,
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     elif action == "send_dm":
@@ -563,8 +612,8 @@ class ActionJobMixin:
                             target_uid or target_sec_uid or dm_conv_id,
                             content,
                             sender_uid=dm_self_uid,
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     else:
@@ -592,16 +641,16 @@ class ActionJobMixin:
                         ok, err = await icli.modify_follow(
                             target_uid or target_sec_uid,
                             follow=True,
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     elif action == "unfollow":
                         ok, err = await icli.modify_follow(
                             target_uid or target_sec_uid,
                             follow=False,
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     elif action == "send_dm":
@@ -610,8 +659,8 @@ class ActionJobMixin:
                             dm_target,
                             content,
                             is_thread=bool(dm_conv_id and dm_target == dm_conv_id),
-                            on_submit=lambda: self._mark_write_submit(
-                                AccountActionTask, task_id, channel="api"
+                            on_submit=lambda: self._mark_action_submit(
+                                task_id, channel="api"
                             ),
                         )
                     else:

@@ -83,6 +83,8 @@ class MonitorEngine(
         self._commenting: set[int] = set()         # 正在执行的评论任务 id
         self._actioning: set[int] = set()           # 正在执行的写操作任务 id
         self._action_worker_task: Optional[asyncio.Task] = None
+        self._action_diagnostic_task: Optional[asyncio.Task] = None
+        self._operation_observations: dict = {}
         self._collection_tasks: dict[int, asyncio.Task] = {}  # 一次性关键词采集
         self._last_acct_check = 0.0   # 启动后首轮校验，不沿用历史“正常”状态
         self._last_shipinhao_check = 0.0  # 视频号独立高频保活计时
@@ -149,6 +151,7 @@ class MonitorEngine(
             self._running = True
             self._task = asyncio.create_task(self._loop())
             self._action_worker_task = asyncio.create_task(self._action_loop())
+            self._action_diagnostic_task = asyncio.create_task(self._action_diagnostic_loop())
             log.info("监控引擎已启动")
 
     def recover_interrupted_tasks(self, *, now: datetime | None = None,
@@ -212,6 +215,10 @@ class MonitorEngine(
 
     async def stop(self):
         self._running = False
+        if self._action_diagnostic_task:
+            self._action_diagnostic_task.cancel()
+            await asyncio.gather(self._action_diagnostic_task, return_exceptions=True)
+            self._action_diagnostic_task = None
         if self._task:
             task = self._task
             task.cancel()
@@ -266,18 +273,33 @@ class MonitorEngine(
         account = operation_target or self._load_account(account_id)
         key = f"acc:{account_id}" if account_id else (fallback_key or "anon")
         lock = self.browser.lock_for(key)
-        if skip_busy and lock.locked():
-            raise _AccountCheckBusy()
-        async with self._active_sem:
-            async with self.risk.network_guard(account):
-                if skip_busy and lock.locked():
-                    raise _AccountCheckBusy()
-                async with lock:
-                    if account_id and self._load_account(account_id) is None:
-                        raise AccountUnavailableError("绑定账号已删除，操作已停止")
-                    from ..licensing import require_active
-                    require_active()
-                    yield account
+        task = asyncio.current_task()
+        observations = getattr(self, "_operation_observations", None)
+        if observations is None:
+            observations = self._operation_observations = {}
+        def stage(value):
+            observations[task] = {"account_id": account_id, "operation": kind.value,
+                                  "stage": value, "since": datetime.utcnow().isoformat() + "Z"}
+        try:
+            stage("checking_account_lock")
+            if skip_busy and lock.locked():
+                raise _AccountCheckBusy()
+            stage("waiting_for_active_slot")
+            async with self._active_sem:
+                stage("waiting_for_network_guard")
+                async with self.risk.network_guard(account):
+                    if skip_busy and lock.locked():
+                        raise _AccountCheckBusy()
+                    stage("waiting_for_account_lock")
+                    async with lock:
+                        if account_id and self._load_account(account_id) is None:
+                            raise AccountUnavailableError("绑定账号已删除，操作已停止")
+                        from ..licensing import require_active
+                        require_active()
+                        stage("holding_account_lock")
+                        yield account
+        finally:
+            observations.pop(task, None)
 
     def _fail_missing_account_task(self, model, task_id: int) -> dict:
         with get_session() as session:
